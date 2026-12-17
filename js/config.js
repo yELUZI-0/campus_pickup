@@ -6,9 +6,10 @@ window.CONFIG = {
   appName: '顺手带',
   slogan: '取餐路上，帮同学多拿一份',
 
-  // 取餐点和楼栋由学校模块提供，见 schools/ 文件夹
+  // 取餐点、楼栋和放餐位置由学校模块提供，见 schools/ 文件夹
   pickupPoints: window.SCHOOL.pickupPoints,
   buildings: window.SCHOOL.buildings,
+  dropSpots: window.SCHOOL.dropSpots,
 
   // 积分
   signupPoints: 20,            // 新用户赠送的积分
@@ -20,6 +21,7 @@ window.CONFIG = {
   waitOptions: [15, 30, 45],   // 没人接单时，等多久自动取消
   defaultWait: 30,
   etaOptions: [10, 20, 30],    // 接单人预计多久送到
+  warnBefore: 2,               // 自动取消前多久提醒下单人
   lateCancel: 20,              // 超过预计时间这么久还没送到，下单人可以取消
 
   // 信用分：满分100，低于 min 就不能接单

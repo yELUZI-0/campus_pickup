@@ -19,5 +19,6 @@ window.SCHOOL = {
     { id: 'south', name: '南门外卖柜', method: 'phone' },
     { id: 'east', name: '东门取餐台', method: 'counter' }
   ],
-  buildings: ['1号楼', '2号楼', '3号楼', '5号楼', '教学楼A']
+  buildings: ['1号楼', '2号楼', '3号楼', '5号楼', '教学楼A'],
+  dropSpots: ['一楼大厅', '门口架子', '值班室旁'] // 送到楼下后放在哪里
 };

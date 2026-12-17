@@ -6,15 +6,23 @@
 
   const TABS = [['home', '首页', 'home'], ['run', '接单', 'run'], ['new', '下单', 'new'], ['orders', '订单', 'orders'], ['me', '我的', 'me']];
   const ADMIN_TABS = [['overview', '概况', 'overview'], ['a-orders', '订单', 'orders'], ['a-users', '用户', 'me'], ['a-settings', '设置', 'settings']];
-  const TITLES = { home: C.appName, run: '接单', new: '下单', orders: '我的订单', me: '我的', notices: '消息', rules: '互助规则', login: '登录', register: '填写资料', welcome: '',
+  const TITLES = { home: C.appName, run: '接单', new: '下单', orders: '我的订单', me: '我的', notices: '消息', rules: '互助规则', order: '订单详情', login: '登录', register: '填写资料', welcome: '',
     overview: '管理后台', 'a-orders': '全部订单', 'a-users': '用户', 'a-settings': '设置' };
 
   // 当前身份按窗口分别记录，所以可以开两个窗口扮演两个人；重新打开时沿用上次的
   // me 为空就是没登录
   let me = sessionStorage.getItem('who') || localStorage.getItem('last-who') || '';
-  let tab = location.hash.slice(1) || 'home';
+  let tab = 'home';
   const OPEN = ['welcome', 'login', 'register']; // 不登录也能看的页面
-  const ui = { onlyMine: true, point: '', picked: new Set(), eta: C.etaOptions[0], reporting: null, ordersTab: 'buy', prefill: null, q: '', status: '' };
+  const ui = { onlyMine: true, point: '', picked: new Set(), eta: C.etaOptions[0], reporting: null, ordersTab: 'buy', prefill: null, q: '', status: '', orderId: '', spot: C.dropSpots[0] };
+  readHash();
+
+  // 网址 # 后面是页面名，订单详情还带编号，例如 #order/o1001
+  function readHash() {
+    const [t, id] = location.hash.slice(1).split('/');
+    tab = t || 'home';
+    ui.orderId = id || '';
+  }
 
   // 从取餐点的二维码进来（网址带 ?point=west），直接打开这个点的接单列表
   const fromQr = new URLSearchParams(location.search).get('point');
@@ -51,7 +59,7 @@
   // ---------- 显示 ----------
   const current = s => s.users.find(u => u.id === me && !u.closed);
   const isAdmin = () => me === 'admin';
-  const SUB = ['notices', 'rules', 'login', 'register']; // 左上角显示返回的页面
+  const SUB = ['notices', 'rules', 'order', 'login', 'register']; // 左上角显示返回的页面
 
   function renderTop(s, u) {
     const unread = u ? s.notices.filter(n => n.userId === u.id && !n.read).length : 0;
@@ -86,7 +94,7 @@
     const u = current(s);
     const tabs = isAdmin() ? ADMIN_TABS : u ? TABS : [];
     // 当前身份不能看的页面，换成对应的第一页
-    const allowed = !me ? OPEN : tabs.map(t => t[0]).concat(u ? ['notices', 'rules'] : []);
+    const allowed = !me ? OPEN : tabs.map(t => t[0]).concat(u ? ['notices', 'rules', 'order'] : ['order']);
     if (!allowed.includes(tab) || (tab === 'register' && !S.verifiedPhone())) {
       if (!me && !OPEN.includes(tab)) ui.next = tab; // 登录后接着去原来想看的页面
       tab = allowed[0];
@@ -108,14 +116,16 @@
 
   // 切换页面，并记进浏览器历史，这样手机的返回键可以用
   let pushed = 0;
-  function go(t) {
-    if (t !== tab) { history.pushState(null, '', '#' + t); pushed++; }
-    show(t);
+  function go(t, id) {
+    const hash = '#' + t + (id ? '/' + id : '');
+    if (location.hash !== hash) { history.pushState(null, '', hash); pushed++; }
+    show(t, id);
   }
 
-  function show(t) {
+  function show(t, id) {
     if (t !== 'new') ui.prefill = null;
     tab = t;
+    ui.orderId = id || '';
     ui.reporting = null;
     render();
     if (tab === 'notices') { S.readNotices(me); renderTop(S.read(), current(S.read())); }
@@ -180,6 +190,25 @@
     toast(`已导出 ${rows.length - 1} 单`);
   }
 
+  // 演示用：让另一位同学自动接单、取餐、送达
+  function simulate(id) {
+    const s = S.read();
+    const helper = s.users.find(u => u.id !== me && !u.closed && !S.blockReason(s, u.id) && S.carrying(s, u.id).length < S.limitOf(u));
+    if (!helper) return toast('没有可以接单的同学，请重置数据');
+    const steps = [
+      () => S.acceptOrders(helper.id, [id], C.etaOptions[0]),
+      () => S.toggleTaken(helper.id, id),
+      () => S.deliverOrders(helper.id, [id], 'sample', C.dropSpots[0])
+    ];
+    (function next() {
+      // 中途如果订单被取消或数据被重置，就停下来
+      try { steps.shift()(); } catch (e) { return; }
+      refresh();
+      announceNew();
+      if (steps.length) setTimeout(next, 2500);
+    })();
+  }
+
   // ---------- 按钮 ----------
   // 登录成功后去哪里
   function enter(id) {
@@ -220,11 +249,13 @@
       run(() => { S.acceptOrders(me, [...ui.picked], ui.eta); ui.picked.clear(); window.scrollTo(0, 0); }, `已接 ${n} 单`);
     },
     taken: id => run(() => S.toggleTaken(me, id)),
-    sample: ids => run(() => S.deliverOrders(me, ids.split(','), 'sample'), '已送达，积分到账'),
+    sample: ids => run(() => S.deliverOrders(me, ids.split(','), 'sample', ui.spot), '已送达，积分到账'),
     'give-back': id => run(() => S.giveBack(me, id), '已放回接单列表'),
     cancel: id => run(() => S.cancelByBuyer(me, id), '已取消，积分已退回'),
     'cancel-late': id => run(() => S.cancelLate(me, id), '已取消，积分已退回'),
     extend: id => run(() => S.extend(me, id), '已多等 15 分钟'),
+    order: id => go('order', id),
+    simulate,
     receive: id => run(() => S.receive(me, id), '好的，祝用餐愉快'),
     again: id => {
       const o = S.read().orders.find(x => x.id === id);
@@ -273,13 +304,14 @@
       history.replaceState(null, '', '#' + tab);
     } else if (t.id === 'point') $('#method-fields').innerHTML = V.methodFields(t.value, current(S.read()));
     else if (t.name === 'wait') waitHint();
+    else if ('spot' in t.dataset) ui.spot = t.value;
     else if (t.name === 'eta') ui.eta = Number(t.value);
     else if (t.dataset.pick) {
       if (t.checked) ui.picked.add(t.dataset.pick); else ui.picked.delete(t.dataset.pick);
       acceptButton(S.read());
     } else if (t.dataset.photo && t.files[0]) {
       const ids = t.dataset.photo.split(',');
-      shrink(t.files[0], p => run(() => S.deliverOrders(me, ids, p), '已送达，积分到账'));
+      shrink(t.files[0], p => run(() => S.deliverOrders(me, ids, p, ui.spot), '已送达，积分到账'));
     }
   });
 
@@ -307,7 +339,7 @@
     try { SUBMIT[e.target.id](Object.fromEntries(new FormData(e.target))); } catch (err) { toast(err.message); }
   });
 
-  window.addEventListener('popstate', () => { pushed = Math.max(0, pushed - 1); show(location.hash.slice(1) || 'home'); });
+  window.addEventListener('popstate', () => { pushed = Math.max(0, pushed - 1); readHash(); show(tab, ui.orderId); });
 
   window.addEventListener('storage', e => { if (e.key === S.KEY) { refresh(); announceNew(); } });
 

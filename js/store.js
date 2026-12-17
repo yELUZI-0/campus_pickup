@@ -15,9 +15,15 @@ window.Store = (function () {
   function read() {
     try {
       const s = JSON.parse(localStorage.getItem(KEY));
-      if (s && s.users && s.orders && s.notices) return s;
+      if (s && s.users && s.orders && s.notices) return upgrade(s);
     } catch (e) { /* 数据损坏时重新生成 */ }
     return reset();
+  }
+
+  // 旧数据里没有的内容，补上空的
+  function upgrade(s) {
+    s.orders.forEach(o => { o.events = o.events || []; });
+    return s;
   }
 
   function write(s) {
@@ -49,6 +55,11 @@ window.Store = (function () {
   function notify(s, userId, text, orderNo) {
     s.notices.unshift({ userId, text, orderNo: orderNo || null, at: Date.now(), read: false });
     s.notices = s.notices.slice(0, 200);
+  }
+
+  // 记下订单每一步发生的时间
+  function event(o, text) {
+    o.events.push({ at: Date.now(), text });
   }
 
   function credit(s, userId, amount) {
@@ -86,17 +97,23 @@ window.Store = (function () {
     o.cancelReason = reason;
     o.info = {}; // 订单结束就删除取餐信息
     o.closedAt = Date.now();
+    event(o, reason);
     if (o.issue) o.issue.resolved = true;
   }
 
-  // 超时没人接的订单自动取消，返回取消了几单
+  // 超时没人接的订单自动取消，快到时间的先提醒。返回改动了几单
   function expire(s) {
     const late = s.orders.filter(o => o.status === 'waiting' && o.deadline <= Date.now());
     late.forEach(o => {
       cancel(s, o, '超时没人接单，请自己去取');
       notify(s, o.buyerId, '没人接单，订单已自动取消，请自己去' + pointName(o) + '取餐。', o.no);
     });
-    return late.length;
+    const soon = s.orders.filter(o => o.status === 'waiting' && !o.warned && o.deadline - Date.now() < C.warnBefore * MIN);
+    soon.forEach(o => {
+      o.warned = true;
+      notify(s, o.buyerId, '还没人接单，' + C.warnBefore + ' 分钟内会自动取消。可以多等一会儿，或自己去取。', o.no);
+    });
+    return late.length + soon.length;
   }
 
   function cleanInfo(method, info) {
@@ -128,8 +145,9 @@ window.Store = (function () {
       building: d.building, note: String(d.note || '').trim().slice(0, 60),
       reward, status: 'waiting', createdAt: now, deadline: now + wait * MIN,
       acceptedAt: null, takenAt: null, eta: null, photoId: null, closedAt: null,
-      received: false, issue: null, cancelReason: null
+      received: false, issue: null, cancelReason: null, spot: null, warned: false, events: []
     };
+    event(o, '下单');
     freeze(s, o);
     s.nextNo += 1;
     s.orders.unshift(o);
@@ -162,6 +180,7 @@ window.Store = (function () {
       o.runnerId = runnerId;
       o.acceptedAt = Date.now();
       o.eta = Date.now() + Number(etaMin) * MIN;
+      event(o, r.name + ' 接单，预计 ' + etaMin + ' 分钟送到');
       notify(s, o.buyerId, r.name + ' 接了你的单，预计 ' + etaMin + ' 分钟内送到。', o.no);
     });
   }
@@ -173,9 +192,10 @@ window.Store = (function () {
   }
 
   // 同一栋楼的几份可以共用一张照片，一起送达
-  function deliver(s, runnerId, ids, photo) {
+  function deliver(s, runnerId, ids, photo, spot) {
     if (!ids.length) fail('没有可以送达的订单');
     if (!photo) fail('请先添加送达照片');
+    const place = C.dropSpots.includes(spot) ? spot : C.dropSpots[0];
     const photoId = photo === 'sample' ? 'sample' : 'p' + Date.now();
     ids.forEach(id => {
       const o = myRun(s, runnerId, id);
@@ -184,7 +204,9 @@ window.Store = (function () {
       o.status = 'delivered';
       o.closedAt = Date.now();
       pay(s, o);
-      notify(s, o.buyerId, '餐已送到' + o.building + '楼下，请尽快取餐。', o.no);
+      o.spot = place;
+      event(o, '送达，放在' + o.building + place);
+      notify(s, o.buyerId, '餐已送到' + o.building + place + '，请尽快取餐。', o.no);
     });
     if (photoId !== 'sample') {
       s.photos[photoId] = photo;
@@ -313,11 +335,14 @@ window.Store = (function () {
       const o = order(s, id);
       if (o.buyerId !== uid || o.status !== 'waiting') fail('订单状态已变化');
       o.deadline += 15 * MIN;
+      o.warned = false;
+      event(o, '多等 15 分钟');
     }),
     receive: (uid, id) => change(s => {
       const o = order(s, id);
       if (o.buyerId !== uid || o.status !== 'delivered' || o.received) fail('订单状态已变化');
       o.received = true;
+      event(o, '下单人已取到餐');
       credit(s, o.runnerId, C.credit.thanks);
       notify(s, o.runnerId, user(s, uid).name + ' 已取到餐，谢谢你！', o.no);
     }),
@@ -327,13 +352,15 @@ window.Store = (function () {
     toggleTaken: (uid, id) => change(s => {
       const o = myRun(s, uid, id);
       o.takenAt = o.takenAt ? null : Date.now();
+      if (o.takenAt) event(o, '已取到餐'); else o.events = o.events.filter(e => e.text !== '已取到餐');
     }),
-    deliverOrders: (uid, ids, photo) => change(s => deliver(s, uid, ids, photo)),
+    deliverOrders: (uid, ids, photo, spot) => change(s => deliver(s, uid, ids, photo, spot)),
     // 接单人取不了：订单放回列表，至少再留10分钟给别人接
     giveBack: (uid, id) => change(s => {
       const o = myRun(s, uid, id);
       if (o.takenAt) fail('餐已经取到了，不能放弃');
-      Object.assign(o, { status: 'waiting', runnerId: null, acceptedAt: null, eta: null, issue: null });
+      Object.assign(o, { status: 'waiting', runnerId: null, acceptedAt: null, eta: null, issue: null, warned: false });
+      event(o, '接单同学取不了，重新等人接单');
       o.deadline = Math.max(o.deadline, Date.now() + 10 * MIN);
       credit(s, uid, C.credit.giveBack);
       notify(s, o.buyerId, '接单同学取不了，正在重新等人接单。', o.no);
@@ -347,6 +374,7 @@ window.Store = (function () {
       // 处理过但没有赔付的，可以再报告一次；赔过的不行
       if (o.issue && (!o.issue.resolved || o.issue.how !== 'none')) fail('已经报告过了');
       o.issue = { by, text, at: Date.now(), resolved: false, how: null, result: null };
+      event(o, by + '报告：' + text);
       notify(s, by === '下单人' ? o.runnerId : o.buyerId, by + '报告了问题：' + text + '。管理员会处理。', o.no);
     }),
 
@@ -378,6 +406,7 @@ window.Store = (function () {
       o.issue.resolved = true;
       o.issue.how = how;
       o.issue.result = { none: '已处理', platform: '平台补偿了 ' + o.reward + ' 积分', runner: '由接单人负责，退回 ' + o.reward + ' 积分' }[how];
+      event(o, '问题已处理：' + o.issue.result);
       notify(s, o.buyerId, '你的订单问题已处理：' + o.issue.result + '。', o.no);
     }),
     adminGrant: uid => change(s => {

@@ -88,25 +88,60 @@ window.Views = (function () {
   const canReport = (o, ui) => ui.reporting !== o.id && (!o.issue || (o.issue.resolved && o.issue.how === 'none'));
   const reportButton = (o, ui) => canReport(o, ui) ? btn('open-report', o.id, '有问题', { cls: 'quiet' }) : '';
 
-  // 下单人看到的一张订单
-  function buyerCard(s, o, ui) {
-    let body = '';
-    if (o.status === 'waiting') {
-      body = `${steps(o)}<p class="notice" data-urgent="${o.deadline}">还没人接单。<time data-left="${o.deadline}">${left(o.deadline)}</time> 后自动取消，到时需要自己去取。</p>
-        <div class="actions">${btn('extend', o.id, '多等 15 分钟')}${btn('cancel', o.id, '取消订单', { cls: 'quiet', confirm: '确认取消？' })}</div>`;
-    } else if (o.status === 'accepted') {
-      const late = Date.now() > o.eta, veryLate = Date.now() > o.eta + C.lateCancel * 60000;
-      body = `${steps(o)}<p><b>${esc(nameOf(s, o.runnerId))}</b> 正在帮你带，预计 <time>${clock(o.eta)}</time> 前送到。</p>
-        ${late ? '<p class="notice">已超过预计时间，可以打电话问问。</p>' : ''}${issueView(o, ui)}
-        <div class="actions">${btn('call', o.id, '打电话')}${veryLate ? btn('cancel-late', o.id, '太久了，取消订单', { confirm: '确认取消？' }) : ''}${reportButton(o, ui)}</div>`;
-    } else if (o.status === 'delivered') {
-      body = `${o.received ? '' : steps(o)}<p><time>${when(o.closedAt)}</time> 由${esc(nameOf(s, o.runnerId))}送到${esc(o.building)}楼下${o.received ? '，你已取到餐' : '，请尽快取餐'}。</p>
-        ${o.received ? '' : photo(s, o)}${issueView(o, ui)}
-        <div class="actions">${o.received ? btn('again', o.id, '再来一单') : (openIssue(o) ? '' : btn('receive', o.id, '取到了，谢谢', { cls: 'main' })) + reportButton(o, ui)}</div>`;
-    } else {
-      body = `<p>${esc(o.cancelReason)}。${o.reward} 积分已退回。</p><div class="actions">${btn('again', o.id, '重新下单')}</div>`;
-    }
-    return `<article class="ticket">${head(o, tag(o))}<div class="ticket-body">${body}</div></article>`;
+  // 用一句话说清订单现在怎样了
+  function headline(s, o, forBuyer) {
+    const r = esc(nameOf(s, o.runnerId));
+    if (o.status === 'waiting') return { text: '正在等人接单', sub: `<time data-left="${o.deadline}">${left(o.deadline)}</time> 后自动取消，到时需要自己去取` };
+    if (o.status === 'accepted') return {
+      text: o.takenAt ? `${r} 拿到餐了，正在送来` : `${r} 接单了，正去取餐`,
+      sub: `预计 <time>${clock(o.eta)}</time> 前送到${Date.now() > o.eta ? '，已超过预计时间' + (forBuyer ? '，可以打电话问问' : '') : ''}`
+    };
+    if (o.status === 'delivered') return o.received
+      ? { text: '已完成', sub: `${r} 帮你带的，${when(o.closedAt)} 送达` }
+      : { text: forBuyer ? '餐到了，请尽快取' : '已送达，等下单人取餐', sub: `在${esc(o.building)}${esc(o.spot || '楼下')}，${when(o.closedAt)} 送达` };
+    return { text: '已取消', sub: `${esc(o.cancelReason)}，${o.reward} 积分已退回` };
+  }
+
+  // 列表里的订单：只放状态和最常用的按钮，其余在详情页
+  function buyerCard(s, o) {
+    const h = headline(s, o, true);
+    const main = o.status === 'waiting' ? btn('extend', o.id, '多等 15 分钟')
+      : o.status === 'accepted' ? btn('call', o.id, '打电话')
+      : o.status === 'delivered' && !o.received && !openIssue(o) ? btn('receive', o.id, '取到了，谢谢', { cls: 'main' })
+      : isActive(o) ? '' : btn('again', o.id, '再来一单');
+    const more = o.status === 'delivered' && !o.received ? '看照片和详情' : '查看详情';
+    return `<article class="ticket">${head(o, tag(o))}<div class="ticket-body">
+      ${isActive(o) ? steps(o) : ''}
+      <div ${o.status === 'waiting' ? `class="state" data-urgent="${o.deadline}"` : 'class="state"'}><b>${h.text}</b><p>${h.sub}</p></div>
+      ${openIssue(o) ? `<p class="notice bad">问题等待管理员处理：${esc(o.issue.text)}</p>` : ''}
+      <div class="actions">${main}${btn('order', o.id, more, { cls: 'quiet' })}</div></div></article>`;
+  }
+
+  // 订单详情：状态、照片、每一步的时间
+  function order(s, u, ui) {
+    const o = s.orders.find(x => x.id === ui.orderId);
+    const admin = !u, buyer = u && o && o.buyerId === u.id, runner = u && o && o.runnerId === u.id;
+    if (!o || !(admin || buyer || runner)) return empty('找不到这个订单，或者你没有权限查看。');
+    const h = headline(s, o, buyer);
+    const veryLate = o.status === 'accepted' && Date.now() > o.eta + C.lateCancel * 60000;
+    const open = o.status === 'waiting' || o.status === 'accepted';
+    const actions = !buyer ? (admin && open ? btn('admin-cancel', o.id, '取消并退回积分', { confirm: '确认取消？' }) : '')
+      : o.status === 'waiting' ? btn('extend', o.id, '多等 15 分钟') + btn('cancel', o.id, '取消订单', { cls: 'quiet', confirm: '确认取消？' })
+      : o.status === 'accepted' ? btn('call', o.id, '打电话') + (veryLate ? btn('cancel-late', o.id, '太久了，取消订单', { confirm: '确认取消？' }) : '') + reportButton(o, ui)
+      : o.status === 'delivered' && !o.received ? (openIssue(o) ? '' : btn('receive', o.id, '取到了，谢谢', { cls: 'main' })) + reportButton(o, ui)
+      : btn('again', o.id, '再来一单');
+    const row = (k, v) => v ? `<div><dt>${k}</dt><dd>${v}</dd></div>` : '';
+    const own = buyer && o.info ? [o.info.code, o.info.phone, o.info.shop && `${o.info.shop}，${o.info.item}，尾号 ${o.info.tail}`].filter(Boolean)[0] : '';
+    return `<div class="split detail"><section>
+        <div class="status ${o.status}${o.received ? ' received' : ''}" ${o.status === 'waiting' ? `data-urgent="${o.deadline}"` : ''}><h2>${h.text}</h2><p>${h.sub}</p></div>
+        <div class="panel">${o.status === 'cancelled' ? '' : steps(o)}${o.status === 'delivered' ? photo(s, o) : ''}${issueView(o, ui)}
+          ${actions ? `<div class="actions">${actions}</div>` : ''}</div>
+        ${buyer && o.status === 'waiting' ? `<div class="panel demo"><p>一个人演示时，可以让系统扮演接单同学，几秒走完全程。</p>${btn('simulate', o.id, '模拟接单并送达')}</div>` : ''}
+      </section><section>
+        <h2>订单经过</h2><ol class="timeline panel">${o.events.slice().reverse().map(e => `<li><time>${when(e.at)}</time><span>${esc(e.text)}</span></li>`).join('')}</ol>
+        <h2>订单信息</h2><dl class="panel">${row('编号', '#' + o.no)}${row('取餐点', esc(pointName(o)))}${row('取餐信息', esc(own || ''))}${row('送到', esc(o.building))}
+          ${row('备注', esc(o.note))}${row('报酬', o.reward + ' 积分')}${buyer ? '' : row('下单人', esc(nameOf(s, o.buyerId)))}${o.runnerId ? row('接单人', esc(nameOf(s, o.runnerId))) : ''}</dl>
+      </section></div>`;
   }
 
   const waitingFor = (s, u) => s.orders.filter(o => o.status === 'waiting' && o.buyerId !== u.id);
@@ -124,7 +159,7 @@ window.Views = (function () {
         <button type="button" class="tile carry" data-tab="run">${icon('run')}<b>我顺路带几份</b><span>${here ? `${esc(u.building)}有 ${here} 份在等` : `全校有 ${waiting.length} 份在等`}</span></button>
       </div>
       ${running.length ? `<button type="button" class="strip" data-tab="run"><b>你正在送 ${running.length} 份</b><span>去查看取餐信息</span></button>` : ''}
-      ${active.length ? `<h2>进行中的订单</h2><div class="cards">${active.map(o => buyerCard(s, o, ui)).join('')}</div>` : ''}
+      ${active.length ? `<h2>进行中的订单</h2><div class="cards">${active.map(o => buyerCard(s, o)).join('')}</div>` : ''}
       <h2>各取餐点在等的单</h2>
       <ul class="rows">${C.pickupPoints.map(p => {
         const n = waiting.filter(o => o.pointId === p.id).length;
@@ -188,6 +223,7 @@ window.Views = (function () {
       const ids = send.map(o => o.id).join(',');
       return `<section><h2>送到${esc(b)}，${list.length} 份</h2><div class="cards">${list.map(o => runnerCard(s, o, ui)).join('')}</div>
         <div class="panel send"><p>${taken.length && taken.length < list.length ? `先送已取到的 ${send.length} 份` : `${send.length} 份放到楼下后，拍一张照`}</p>
+          <div class="field"><label for="spot-${ids}">放在哪里</label><select id="spot-${ids}" data-spot>${C.dropSpots.map(x => `<option ${x === ui.spot ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
           <div class="actions"><label class="btn main">拍照送达 ${send.length} 份<input type="file" accept="image/*" data-photo="${ids}"></label>
           ${btn('sample', ids, '用示例照片')}</div></div></section>`;
     }).join('');
@@ -218,12 +254,14 @@ window.Views = (function () {
   function orders(s, u, ui) {
     const bought = s.orders.filter(o => o.buyerId === u.id);
     const carried = s.orders.filter(o => o.runnerId === u.id && o.status !== 'accepted');
+    const cards = list => `<div class="cards">${list.map(o => buyerCard(s, o)).join('')}</div>`;
+    const active = bought.filter(isActive), ended = bought.filter(o => !isActive(o));
     const list = ui.ordersTab === 'buy'
-      ? bought.map(o => buyerCard(s, o, ui)).join('') || empty('还没有下过单。', '<button type="button" class="btn main" data-tab="new">去下单</button>')
+      ? (active.length ? cards(active) : '') + (ended.length ? `<h2>已结束</h2>${cards(ended)}` : '') || empty('还没有下过单。', '<button type="button" class="btn main" data-tab="new">去下单</button>')
       : carried.map(o => `<article class="ticket">${head(o, rewardTag(o))}<div class="ticket-body">
           <p>${o.status === 'cancelled' ? esc(o.cancelReason) : `${when(o.closedAt)} 送达，${o.received ? esc(nameOf(s, o.buyerId)) + ' 已取到餐' : '等待 ' + esc(nameOf(s, o.buyerId)) + ' 取餐'}`}。</p>
-          ${issueView(o, ui)}</div></article>`).join('') || empty('还没有帮人带过。', '<button type="button" class="btn main" data-tab="run">去接单</button>');
-    return segment('orders-tab', [['buy', '我下的单'], ['carry', '我带过的']], ui.ordersTab) + `<div class="cards">${list}</div>`;
+          ${issueView(o, ui)}<div class="actions">${btn('order', o.id, '查看详情', { cls: 'quiet' })}</div></div></article>`).join('') || empty('还没有帮人带过。', '<button type="button" class="btn main" data-tab="run">去接单</button>');
+    return segment('orders-tab', [['buy', '我下的单'], ['carry', '我带过的']], ui.ordersTab) + (ui.ordersTab === 'buy' ? list : `<div class="cards">${list}</div>`);
   }
 
   // ---------- 我的 ----------
@@ -245,8 +283,8 @@ window.Views = (function () {
 
   function notices(s, u) {
     const list = s.notices.filter(n => n.userId === u.id);
-    return list.length ? `<ul class="rows narrow">${list.map(n => `<li><div class="${n.read ? '' : 'unread'}">${esc(n.text)}
-      <p class="muted">${when(n.at)}${n.orderNo ? '，#' + n.orderNo : ''}</p></div></li>`).join('')}</ul>` : empty('还没有消息。');
+    return list.length ? `<ul class="rows narrow">${list.map(n => `<li>${n.orderNo ? `<button type="button" class="row-btn" data-act="order" data-id="o${n.orderNo}">` : '<div class="row-btn">'}<span class="${n.read ? '' : 'unread'}">${esc(n.text)}
+      <span class="muted line">${when(n.at)}${n.orderNo ? '，#' + n.orderNo : ''}</span></span>${n.orderNo ? '</button>' : '</div>'}</li>`).join('')}</ul>` : empty('还没有消息。');
   }
 
   const rules = () => `<div class="cards">${C.rules.map(r => `<section class="panel rule"><h2>${esc(r.title)}</h2><ul>${r.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></section>`).join('')}</div>`;
@@ -305,7 +343,7 @@ window.Views = (function () {
     return s.orders.filter(o => (!ui.status || o.status === ui.status) &&
       (!q || [o.no, pointName(o), o.building, nameOf(s, o.buyerId), o.runnerId ? nameOf(s, o.runnerId) : ''].join(' ').toLowerCase().includes(q)));
   }
-  const orderRows = (s, ui) => filterOrders(s, ui).map(o => `<tr><td>#${o.no}</td><td>${when(o.createdAt)}</td><td>${esc(pointName(o))} → ${esc(o.building)}</td>
+  const orderRows = (s, ui) => filterOrders(s, ui).map(o => `<tr><td><button type="button" class="link" data-act="order" data-id="${o.id}">#${o.no}</button></td><td>${when(o.createdAt)}</td><td>${esc(pointName(o))} → ${esc(o.building)}</td>
     <td>${esc(nameOf(s, o.buyerId))}</td><td>${o.runnerId ? esc(nameOf(s, o.runnerId)) : '—'}</td><td class="n">${o.reward}</td><td>${tag(o)}</td>
     <td>${o.status === 'waiting' || o.status === 'accepted' ? btn('admin-cancel', o.id, '取消', { confirm: '确认取消？' }) : ''}</td></tr>`).join('')
     || '<tr><td colspan="8" class="muted">没有符合条件的订单。</td></tr>';
@@ -334,7 +372,7 @@ window.Views = (function () {
 
   return {
     welcome, login,
-    home, run, new: newOrder, orders, me, notices, rules, register,
+    home, run, new: newOrder, orders, order, me, notices, rules, register,
     overview, 'a-orders': adminOrders, 'a-users': adminUsers, 'a-settings': adminSettings,
     methodFields, runList, orderRows, filterOrders, esc, clock, when, left, icon, pointName, nameOf, STATUS
   };
