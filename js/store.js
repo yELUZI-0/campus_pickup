@@ -1,8 +1,9 @@
-// 订单和积分规则。页面只能通过这里的函数改数据。
+// 订单、积分和信用分的规则。页面只能通过这里的函数改数据。
 // 现在数据存在浏览器里；以后要接真正的数据库，主要改这个文件。
 window.Store = (function () {
-  const KEY = 'campus-pickup-v1';
+  const KEY = 'campus-pickup-v2';
   const MIN = 60 * 1000;
+  const MAX_PHOTOS = 12; // 只保留最近的照片，浏览器存储空间有限
   const C = window.CONFIG;
 
   function fail(msg) { throw new Error(msg); }
@@ -11,7 +12,7 @@ window.Store = (function () {
   function read() {
     try {
       const s = JSON.parse(localStorage.getItem(KEY));
-      if (s && s.users && s.orders && s.ledger) return s;
+      if (s && s.users && s.orders && s.notices) return s;
     } catch (e) { /* 数据损坏时重新生成 */ }
     return reset();
   }
@@ -35,10 +36,21 @@ window.Store = (function () {
 
   const user = (s, id) => s.users.find(u => u.id === id) || fail('找不到该用户');
   const order = (s, id) => s.orders.find(o => o.id === id) || fail('找不到该订单');
+  const pointName = o => (C.pickupPoints.find(p => p.id === o.pointId) || { name: '未知取餐点' }).name;
 
-  // ---------- 积分 ----------
+  // ---------- 积分、信用分、消息 ----------
   function log(s, userId, amount, reason, orderNo) {
     s.ledger.unshift({ userId, amount, reason, orderNo: orderNo || null, at: Date.now() });
+  }
+
+  function notify(s, userId, text, orderNo) {
+    s.notices.unshift({ userId, text, orderNo: orderNo || null, at: Date.now(), read: false });
+    s.notices = s.notices.slice(0, 200);
+  }
+
+  function credit(s, userId, amount) {
+    const u = user(s, userId);
+    u.credit = Math.max(0, Math.min(C.credit.max, u.credit + amount));
   }
 
   function freeze(s, o) {
@@ -49,37 +61,42 @@ window.Store = (function () {
     log(s, u.id, -o.reward, '下单冻结', o.no);
   }
 
-  function refund(s, o, reason) {
+  function refund(s, o) {
     const u = user(s, o.buyerId);
     u.frozen -= o.reward;
     u.points += o.reward;
-    log(s, u.id, o.reward, reason, o.no);
+    log(s, u.id, o.reward, '取消退回', o.no);
   }
 
   function pay(s, o) {
     user(s, o.buyerId).frozen -= o.reward;
     const r = user(s, o.runnerId);
     r.points += o.reward;
+    r.runs += 1;
     log(s, r.id, o.reward, '送达报酬', o.no);
   }
 
   // ---------- 订单 ----------
   function cancel(s, o, reason) {
-    refund(s, o, '取消退回');
+    refund(s, o);
     o.status = 'cancelled';
     o.cancelReason = reason;
     o.closedAt = Date.now();
+    if (o.issue) o.issue.resolved = true;
   }
 
   // 超时没人接的订单自动取消，返回取消了几单
   function expire(s) {
     const late = s.orders.filter(o => o.status === 'waiting' && o.deadline <= Date.now());
-    late.forEach(o => cancel(s, o, '超时没人接单，请自己去取'));
+    late.forEach(o => {
+      cancel(s, o, '超时没人接单，请自己去取');
+      notify(s, o.buyerId, '没人接单，订单已自动取消，请自己去' + pointName(o) + '取餐。', o.no);
+    });
     return late.length;
   }
 
   function cleanInfo(method, info) {
-    const t = k => String(info[k] || '').trim();
+    const t = k => String(info[k] || '').trim().slice(0, 20);
     if (method === 'code') {
       if (!t('code')) fail('请填写取餐码');
       return { code: t('code') };
@@ -94,6 +111,7 @@ window.Store = (function () {
   }
 
   function addOrder(s, buyerId, d) {
+    if (!s.settings.open) fail('平台暂停下单，请稍后再来');
     const point = C.pickupPoints.find(p => p.id === d.pointId) || fail('请选择取餐点');
     if (!C.buildings.includes(d.building)) fail('请选择送到哪里');
     const reward = Number(d.reward), wait = Number(d.wait);
@@ -101,26 +119,46 @@ window.Store = (function () {
     if (!C.waitOptions.includes(wait)) fail('请选择等待时间');
     const now = Date.now();
     const o = {
-      id: 'o' + s.nextNo, no: s.nextNo++, buyerId, runnerId: null,
+      id: 'o' + s.nextNo, no: s.nextNo, buyerId, runnerId: null,
       pointId: point.id, method: point.method, info: cleanInfo(point.method, d.info || {}),
       building: d.building, note: String(d.note || '').trim().slice(0, 60),
       reward, status: 'waiting', createdAt: now, deadline: now + wait * MIN,
-      eta: null, photo: null, issue: null, compensated: false, cancelReason: null, closedAt: null
+      acceptedAt: null, takenAt: null, eta: null, photoId: null, closedAt: null,
+      received: false, issue: null, cancelReason: null
     };
     freeze(s, o);
+    s.nextNo += 1;
     s.orders.unshift(o);
     return o;
   }
 
+  const carrying = (s, uid) => s.orders.filter(o => o.runnerId === uid && o.status === 'accepted');
+  const limitOf = u => u.runs < C.newcomerRuns ? C.newcomerLimit : C.carryLimit;
+
+  // 现在还能不能接单：返回原因，能接就返回空文字
+  function blockReason(s, uid) {
+    const u = user(s, uid);
+    if (u.paused) return '管理员暂停了你的接单资格';
+    if (u.credit < C.credit.min) return '信用分低于 ' + C.credit.min + '，暂时不能接单';
+    return '';
+  }
+
   function accept(s, runnerId, ids, etaMin) {
+    const r = user(s, runnerId);
+    const blocked = blockReason(s, runnerId);
+    if (blocked) fail(blocked);
     if (!ids.length) fail('请先勾选订单');
+    if (!C.etaOptions.includes(Number(etaMin))) fail('请选择大约多久送到');
+    if (carrying(s, runnerId).length + ids.length > limitOf(r)) fail('你一趟最多带 ' + limitOf(r) + ' 份');
     ids.forEach(id => {
       const o = order(s, id);
       if (o.buyerId === runnerId) fail('不能接自己的订单');
       if (o.status !== 'waiting') fail('#' + o.no + ' 已被接走或取消');
       o.status = 'accepted';
       o.runnerId = runnerId;
+      o.acceptedAt = Date.now();
       o.eta = Date.now() + Number(etaMin) * MIN;
+      notify(s, o.buyerId, r.name + ' 接了你的单，预计 ' + etaMin + ' 分钟内送到。', o.no);
     });
   }
 
@@ -130,93 +168,195 @@ window.Store = (function () {
     return o;
   }
 
-  function deliver(s, runnerId, id, photo) {
-    const o = myRun(s, runnerId, id);
+  // 同一栋楼的几份可以共用一张照片，一起送达
+  function deliver(s, runnerId, ids, photo) {
+    if (!ids.length) fail('没有可以送达的订单');
     if (!photo) fail('请先添加送达照片');
-    o.photo = photo;
-    o.status = 'delivered';
-    o.closedAt = Date.now();
-    pay(s, o);
+    const photoId = photo === 'sample' ? 'sample' : 'p' + Date.now();
+    ids.forEach(id => {
+      const o = myRun(s, runnerId, id);
+      o.photoId = photoId;
+      o.status = 'delivered';
+      o.closedAt = Date.now();
+      pay(s, o);
+      notify(s, o.buyerId, '餐已送到' + o.building + '楼下，请尽快取餐。', o.no);
+    });
+    if (photoId !== 'sample') {
+      s.photos[photoId] = photo;
+      Object.keys(s.photos).sort().slice(0, -MAX_PHOTOS).forEach(k => { delete s.photos[k]; });
+    }
+  }
+
+  function addUser(s, d) {
+    const u = {
+      id: d.id, name: d.name, building: d.building, phone: d.phone,
+      points: C.signupPoints, frozen: 0, credit: C.credit.start, runs: d.runs || 0,
+      paused: false, lastPoint: null
+    };
+    s.users.push(u);
+    log(s, u.id, C.signupPoints, '新用户赠送');
+    return u;
   }
 
   // ---------- 演示数据 ----------
-  function reset() {
-    const s = { nextNo: 1001, users: [], orders: [], ledger: [] };
-    C.demoUsers.forEach(u => {
-      s.users.push(Object.assign({ points: C.signupPoints, frozen: 0 }, u));
-      log(s, u.id, C.signupPoints, '新用户赠送');
-    });
-    const done = addOrder(s, 'lin', { pointId: 'west', info: { code: '3-0715' }, building: '3号楼', reward: 2, wait: 30 });
-    accept(s, 'chen', [done.id], 10);
-    deliver(s, 'chen', done.id, 'sample');
+  function addSamples(s) {
     addOrder(s, 'zhou', { pointId: 'east', info: { shop: '老街面馆', item: '牛肉面', tail: '0003' }, building: '5号楼', reward: 3, wait: 45 });
     addOrder(s, 'zhou', { pointId: 'south', info: { phone: '10000000003' }, building: '3号楼', reward: 2, wait: 45, note: '有汤，请拿稳' });
     addOrder(s, 'chen', { pointId: 'west', info: { code: '5-2208' }, building: '3号楼', reward: 2, wait: 30 });
+    addOrder(s, 'lin', { pointId: 'west', info: { code: '2-1136' }, building: '3号楼', reward: 1, wait: 45 });
+  }
+
+  function reset() {
+    const s = {
+      nextNo: 1001, users: [], orders: [], ledger: [], notices: [], photos: {},
+      settings: { open: true, announcement: C.announcement }
+    };
+    C.demoUsers.forEach(u => addUser(s, u));
+    const done = addOrder(s, 'lin', { pointId: 'west', info: { code: '3-0715' }, building: '3号楼', reward: 2, wait: 30 });
+    accept(s, 'chen', [done.id], 10);
+    deliver(s, 'chen', [done.id], 'sample');
+    addSamples(s);
+    localStorage.removeItem('campus-pickup-v1'); // 清掉第一版的旧数据
     write(s);
     return s;
   }
 
   return {
-    KEY, read, reset,
+    KEY, read, reset, limitOf, carrying, blockReason,
     expire: () => {
       const s = read();
       const n = expire(s);
       if (n) write(s);
       return n;
     },
-    createOrder: (uid, data) => change(s => addOrder(s, uid, data)),
-    acceptOrders: (uid, ids, eta) => change(s => accept(s, uid, ids, eta)),
-    deliverOrder: (uid, id, photo) => change(s => deliver(s, uid, id, photo)),
+
+    // ---------- 用户 ----------
+    register: d => change(s => {
+      const name = String(d.name || '').trim().slice(0, 12), phone = String(d.phone || '').trim();
+      if (!name) fail('请填写昵称');
+      if (!/^\d{11}$/.test(phone)) fail('请填写11位手机号');
+      if (s.users.some(u => u.phone === phone)) fail('这个手机号已经注册过');
+      if (!C.buildings.includes(d.building)) fail('请选择楼栋');
+      if (String(d.invite || '').trim().toUpperCase() !== C.inviteCode) fail('邀请码不对');
+      if (!d.agree) fail('请先阅读并同意规则');
+      const u = addUser(s, { id: 'u' + Date.now(), name, phone, building: d.building });
+      notify(s, u.id, '欢迎加入！已送你 ' + C.signupPoints + ' 积分。');
+      return u;
+    }),
+    updateProfile: (uid, d) => change(s => {
+      const u = user(s, uid), phone = String(d.phone || '').trim();
+      if (!C.buildings.includes(d.building)) fail('请选择楼栋');
+      if (!/^\d{11}$/.test(phone)) fail('请填写11位手机号');
+      if (s.users.some(x => x.id !== uid && x.phone === phone)) fail('这个手机号已被使用');
+      u.building = d.building;
+      u.phone = phone;
+    }),
+    readNotices: uid => change(s => s.notices.forEach(n => { if (n.userId === uid) n.read = true; })),
+
+    // ---------- 下单人 ----------
+    createOrder: (uid, data) => change(s => {
+      const o = addOrder(s, uid, data);
+      user(s, uid).lastPoint = o.pointId;
+      return o;
+    }),
     cancelByBuyer: (uid, id) => change(s => {
       const o = order(s, id);
       if (o.buyerId !== uid || o.status !== 'waiting') fail('已有人接单，不能取消，请打电话联系');
       cancel(s, o, '你已取消');
+    }),
+    cancelLate: (uid, id) => change(s => {
+      const o = order(s, id);
+      if (o.buyerId !== uid || o.status !== 'accepted') fail('订单状态已变化');
+      if (Date.now() < o.eta + C.lateCancel * MIN) fail('还没超时太久，请先打电话联系');
+      credit(s, o.runnerId, C.credit.late);
+      notify(s, o.runnerId, '订单严重超时，已被下单人取消，信用分 ' + C.credit.late + '。', o.no);
+      cancel(s, o, '送餐严重超时，你已取消');
     }),
     extend: (uid, id) => change(s => {
       const o = order(s, id);
       if (o.buyerId !== uid || o.status !== 'waiting') fail('订单状态已变化');
       o.deadline += 15 * MIN;
     }),
+    receive: (uid, id) => change(s => {
+      const o = order(s, id);
+      if (o.buyerId !== uid || o.status !== 'delivered' || o.received) fail('订单状态已变化');
+      o.received = true;
+      credit(s, o.runnerId, C.credit.thanks);
+      notify(s, o.runnerId, user(s, uid).name + ' 已取到餐，谢谢你！', o.no);
+    }),
+
+    // ---------- 接单人 ----------
+    acceptOrders: (uid, ids, eta) => change(s => accept(s, uid, ids, eta)),
+    toggleTaken: (uid, id) => change(s => {
+      const o = myRun(s, uid, id);
+      o.takenAt = o.takenAt ? null : Date.now();
+    }),
+    deliverOrders: (uid, ids, photo) => change(s => deliver(s, uid, ids, photo)),
     // 接单人取不了：订单放回列表，至少再留10分钟给别人接
     giveBack: (uid, id) => change(s => {
       const o = myRun(s, uid, id);
-      o.status = 'waiting';
-      o.runnerId = null;
-      o.eta = null;
+      if (o.takenAt) fail('餐已经取到了，不能放弃');
+      Object.assign(o, { status: 'waiting', runnerId: null, acceptedAt: null, eta: null, issue: null });
       o.deadline = Math.max(o.deadline, Date.now() + 10 * MIN);
+      credit(s, uid, C.credit.giveBack);
+      notify(s, o.buyerId, '接单同学取不了，正在重新等人接单。', o.no);
     }),
+
     report: (uid, id, text) => change(s => {
       const o = order(s, id);
       const by = o.buyerId === uid ? '下单人' : o.runnerId === uid ? '接单人' : fail('无权操作');
       if (o.status !== 'accepted' && o.status !== 'delivered') fail('当前状态不能报告问题');
-      if (o.issue && !o.issue.resolved) fail('已经报告过，等待管理员处理');
-      o.issue = { by, text, at: Date.now(), resolved: false };
+      if (o.received) fail('你已确认取到餐');
+      // 处理过但没有赔付的，可以再报告一次；赔过的不行
+      if (o.issue && (!o.issue.resolved || o.issue.how !== 'none')) fail('已经报告过了');
+      o.issue = { by, text, at: Date.now(), resolved: false, how: null, result: null };
+      notify(s, by === '下单人' ? o.runnerId : o.buyerId, by + '报告了问题：' + text + '。管理员会处理。', o.no);
     }),
-    setBuilding: (uid, b) => change(s => {
-      if (!C.buildings.includes(b)) fail('请选择楼栋');
-      user(s, uid).building = b;
-    }),
+
+    // ---------- 管理员 ----------
     adminCancel: id => change(s => {
       const o = order(s, id);
       if (o.status !== 'waiting' && o.status !== 'accepted') fail('订单已结束');
+      [o.buyerId, o.runnerId].filter(Boolean).forEach(uid => notify(s, uid, '管理员取消了订单，报酬已退回下单人。', o.no));
+      if (o.issue) o.issue.result = '订单已取消';
       cancel(s, o, '管理员已取消');
-      if (o.issue) o.issue.resolved = true;
     }),
-    adminResolve: (id, compensate) => change(s => {
+    // how: none 只标记处理；platform 平台补偿；runner 接单人负责，退回报酬并扣信用分
+    adminResolve: (id, how) => change(s => {
       const o = order(s, id);
       if (!o.issue || o.issue.resolved) fail('没有待处理的问题');
-      if (compensate) {
-        if (o.status !== 'delivered' || o.compensated) fail('该订单不能补偿');
-        const u = user(s, o.buyerId);
-        u.points += o.reward;
-        o.compensated = true;
-        log(s, u.id, o.reward, '平台补偿', o.no);
+      if (how !== 'none') {
+        if (o.status !== 'delivered') fail('还没送达，请改用取消订单');
+        const b = user(s, o.buyerId), r = user(s, o.runnerId);
+        if (how === 'runner') {
+          const part = Math.min(r.points, o.reward); // 不够的部分由平台补
+          r.points -= part;
+          if (part) log(s, r.id, -part, '退回报酬', o.no);
+          credit(s, r.id, C.credit.fault);
+          notify(s, r.id, '判定由你负责，报酬已退回，信用分 ' + C.credit.fault + '。', o.no);
+        }
+        b.points += o.reward;
+        log(s, b.id, o.reward, how === 'runner' ? '责任退回' : '平台补偿', o.no);
       }
       o.issue.resolved = true;
+      o.issue.how = how;
+      o.issue.result = { none: '已处理', platform: '平台补偿了 ' + o.reward + ' 积分', runner: '由接单人负责，退回 ' + o.reward + ' 积分' }[how];
+      notify(s, o.buyerId, '你的订单问题已处理：' + o.issue.result + '。', o.no);
     }),
     adminGrant: uid => change(s => {
-      user(s, uid).points += 5;
-      log(s, uid, 5, '管理员赠送');
-    })
+      user(s, uid).points += C.grantPoints;
+      log(s, uid, C.grantPoints, '管理员赠送');
+      notify(s, uid, '管理员送了你 ' + C.grantPoints + ' 积分。');
+    }),
+    adminPause: uid => change(s => {
+      const u = user(s, uid);
+      u.paused = !u.paused;
+      notify(s, uid, u.paused ? '管理员暂停了你的接单资格。' : '你的接单资格已恢复。');
+    }),
+    adminSettings: d => change(s => {
+      s.settings.open = !!d.open;
+      s.settings.announcement = String(d.announcement || '').trim().slice(0, 80);
+    }),
+    addSamples: () => change(addSamples)
   };
 })();
