@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="校园外卖代取互助平台（演示版）">
+  <title>顺手带 · 校园代取</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230b6b4b'/><path d='M9 13h14l-1.5 12h-11zM12 13a4 4 0 0 1 8 0' fill='none' stroke='white' stroke-width='2.4'/></svg>">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <!-- 演示条：切换身份，正式版会去掉 -->
+  <div class="demo-bar">
+    <label for="who">演示身份</label>
+    <select id="who"></select>
+    <button type="button" data-act="reset" data-confirm="再点一次重置">重置数据</button>
+  </div>
+
+  <header class="top">
+    <h1 id="title"></h1>
+    <div id="balance" class="balance"></div>
+  </header>
+
+  <!-- 页面内容由 js/app.js 填入 -->
+  <main id="main"></main>
+
+  <nav id="nav" class="nav" aria-label="主导航"></nav>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- 顺序不能变：设置 → 规则 → 页面 -->
+  <script src="js/config.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
