@@ -45,7 +45,7 @@ time { font-family: var(--num); font-weight: 700; }
 .demo-bar, .top { box-shadow: 0 0 0 100vmax var(--band); clip-path: inset(0 -100vmax); background: var(--band); color: #fff; }
 .demo-bar { --band: #151c25; display: flex; align-items: center; gap: 8px; padding: 5px 16px; font-size: 13px; }
 .demo-bar select, .demo-bar button {
-  min-height: 34px; min-width: 0; padding: 0 8px; border: 1px solid #5d6874; border-radius: 6px; background: transparent; color: #fff;
+  min-height: 34px; min-width: 0; padding: 0 8px; border: 1px solid #5d6874; border-radius: 6px; background-color: transparent; color: #fff;
 }
 .demo-bar option { color: #151c25; }
 .demo-bar button { margin-left: auto; white-space: nowrap; }
@@ -133,7 +133,14 @@ main > h2:first-child, main > section:first-child > h2, .split > section:first-c
   display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 52px;
   margin-top: 12px; padding: 0 16px; border: 2px solid var(--brand); border-radius: var(--r); background: var(--paper); text-align: left;
 }
-.strip span { color: var(--brand); font-size: 15px; font-weight: 600; }
+.strip span { color: var(--brand); font-size: 14px; font-weight: 600; text-align: right; }
+.strip b { white-space: nowrap; }
+main > .strip:first-child { margin-top: 0; }
+section + .strip, section + .trip { margin-top: 20px; }
+.trip h3 { margin-bottom: 8px; font-size: 16px; }
+.trip .actions { margin-top: 12px; }
+.trip-hint { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--brand-soft); font-size: 15px; }
+.trip-hint:empty { display: none; }
 .announce { margin-top: 18px; color: var(--muted); font-size: 14px; }
 .announce b { margin-right: 8px; color: var(--ink); }
 
@@ -227,8 +234,16 @@ dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .field { border: 0; margin: 0 0 18px; padding: 0; min-width: 0; }
 .field > label, .field > legend { display: block; margin-bottom: 6px; padding: 0; font-weight: 600; font-size: 15px; }
 .field input, .field select, #q {
-  width: 100%; min-height: 48px; padding: 0 12px; background: #fff; border: 1px solid var(--border); border-radius: 10px;
+  width: 100%; min-height: 48px; padding: 0 12px; background-color: #fff; border: 1px solid var(--border); border-radius: 10px;
 }
+/* iPhone 会把下拉框压扁，所以去掉系统样式，自己画箭头 */
+select {
+  -webkit-appearance: none; appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23738091' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center; background-size: 12px 8px;
+}
+.field select { padding-right: 34px; background-color: #fff; }
+.demo-bar select { padding-right: 28px; background-color: transparent; background-position: right 9px center; }
 ::placeholder { color: #65707d; opacity: 1; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .choices { display: flex; gap: 8px; }

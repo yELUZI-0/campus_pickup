@@ -23,6 +23,7 @@ window.Store = (function () {
   // 旧数据里没有的内容，补上空的
   function upgrade(s) {
     s.orders.forEach(o => { o.events = o.events || []; });
+    s.trips = s.trips || [];
     return s;
   }
 
@@ -225,6 +226,22 @@ window.Store = (function () {
     return u;
   }
 
+  // ---------- 顺路预告 ----------
+  const activeTrips = s => s.trips.filter(t => t.until > Date.now());
+
+  function addTrip(s, uid, d) {
+    const p = C.pickupPoints.find(x => x.id === d.pointId) || fail('请选择取餐点');
+    if (!C.buildings.includes(d.building)) fail('请选择楼栋');
+    if (!C.tripOptions.includes(Number(d.delay))) fail('请选择出发时间');
+    const leaveAt = Date.now() + Number(d.delay) * MIN;
+    s.trips = activeTrips(s).filter(t => t.userId !== uid); // 每人只保留最新一条
+    const t = { userId: uid, pointId: p.id, building: d.building, leaveAt, until: leaveAt + C.tripKeep * MIN };
+    s.trips.push(t);
+    return t;
+  }
+
+  const sameWay = (t, o) => t.pointId === o.pointId && t.building === o.building && t.userId !== o.buyerId;
+
   // ---------- 演示数据 ----------
   // 第 i 个取餐点的示例订单，送到某个演示同学住的楼。不写死地点，换学校也能用
   function sampleOrder(s, uid, i, to, more) {
@@ -235,6 +252,12 @@ window.Store = (function () {
   }
 
   function addSamples(s) {
+    s.users.filter(u => C.demoUsers.some(d => d.id === u.id) && !u.closed && u.points < 10).forEach(u => {
+      u.points += 10;
+      log(s, u.id, 10, '演示补充');
+    });
+    const chen = C.demoUsers[1];
+    addTrip(s, chen.id, { pointId: C.pickupPoints[0].id, building: chen.building, delay: C.tripOptions[1] });
     sampleOrder(s, 'zhou', 2, 'zhou', { reward: 3, wait: 45 });
     sampleOrder(s, 'zhou', 1, 'lin', { reward: 2, wait: 45, note: '有汤，请拿稳' });
     sampleOrder(s, 'chen', 0, 'chen', { reward: 2, wait: 30 });
@@ -243,7 +266,7 @@ window.Store = (function () {
 
   function reset() {
     const s = {
-      nextNo: 1001, users: [], orders: [], ledger: [], notices: [], photos: {},
+      nextNo: 1001, users: [], orders: [], ledger: [], notices: [], photos: {}, trips: [],
       settings: { open: true, announcement: C.announcement }
     };
     C.demoUsers.forEach(u => addUser(s, u));
@@ -287,6 +310,7 @@ window.Store = (function () {
       Object.assign(u, { name: '已注销用户', phone: '', points: 0, closed: true });
       s.ledger = s.ledger.filter(l => l.userId !== uid);
       s.notices = s.notices.filter(n => n.userId !== uid);
+      s.trips = s.trips.filter(t => t.userId !== uid);
       s.orders.forEach(o => { if (o.buyerId === uid) o.note = ''; });
     }),
     register: d => change(s => {
@@ -316,6 +340,10 @@ window.Store = (function () {
     createOrder: (uid, data) => change(s => {
       const o = addOrder(s, uid, data);
       user(s, uid).lastPoint = o.pointId;
+      activeTrips(s).filter(t => sameWay(t, o)).forEach(t => {
+        notify(s, t.userId, '有一份餐和你顺路：' + pointName(o) + '到' + o.building + '，' + o.reward + ' 积分。');
+        event(o, '已通知正要去取餐的 ' + user(s, t.userId).name);
+      });
       return o;
     }),
     cancelByBuyer: (uid, id) => change(s => {
@@ -348,6 +376,14 @@ window.Store = (function () {
     }),
 
     // ---------- 接单人 ----------
+    activeTrips,
+    postTrip: (uid, d) => change(s => {
+      const blocked = blockReason(s, uid);
+      if (blocked) fail(blocked);
+      const t = addTrip(s, uid, d);
+      s.orders.filter(o => o.status === 'waiting' && sameWay(t, o)).forEach(o => notify(s, o.buyerId, user(s, uid).name + ' 正要去' + pointName(o) + '，和你的订单顺路。', o.no));
+    }),
+    cancelTrip: uid => change(s => { s.trips = s.trips.filter(t => t.userId !== uid); }),
     acceptOrders: (uid, ids, eta) => change(s => accept(s, uid, ids, eta)),
     toggleTaken: (uid, id) => change(s => {
       const o = myRun(s, uid, id);

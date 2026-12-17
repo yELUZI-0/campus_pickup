@@ -14,7 +14,8 @@
   let me = sessionStorage.getItem('who') || localStorage.getItem('last-who') || '';
   let tab = 'home';
   const OPEN = ['welcome', 'login', 'register']; // 不登录也能看的页面
-  const ui = { onlyMine: true, point: '', picked: new Set(), eta: C.etaOptions[0], reporting: null, ordersTab: 'buy', prefill: null, q: '', status: '', orderId: '', spot: C.dropSpots[0] };
+  const ui = { onlyMine: true, point: '', picked: new Set(), eta: C.etaOptions[0], reporting: null, ordersTab: 'buy', prefill: null, q: '', status: '', orderId: '', spot: C.dropSpots[0],
+    tripOpen: false, trip: { pointId: C.pickupPoints[0].id, delay: '0' } };
   readHash();
 
   // 网址 # 后面是页面名，订单详情还带编号，例如 #order/o1001
@@ -87,6 +88,11 @@
     $('#wait-hint').textContent = `到 ${V.clock(Date.now() + min * 60000)} 还没人接，会自动取消并退回积分，需要你自己去取。`;
   }
 
+  function tripHint() {
+    const s = S.read();
+    if ($('#trip-hint')) $('#trip-hint').innerHTML = V.tripHint(s, current(s), $('#point').value, $('#building').value);
+  }
+
   function render() {
     S.expire();
     const s = S.read();
@@ -109,7 +115,7 @@
       ui.picked = new Set([...ui.picked].filter(id => visible.some(o => o.id === id)));
     }
     main.innerHTML = V[tab](s, u, ui);
-    if (tab === 'new' && $('#point')) { $('#method-fields').innerHTML = V.methodFields($('#point').value, u); waitHint(); }
+    if (tab === 'new' && $('#point')) { $('#method-fields').innerHTML = V.methodFields($('#point').value, u); waitHint(); tripHint(); }
     if (tab === 'run') acceptButton(s);
     tick();
   }
@@ -220,7 +226,28 @@
   }
 
   const ACTIONS = {
-    demo: () => enter(C.demoUsers[0].id),
+    demo: () => {
+      // 示例订单会过期。隔几天再打开时补几单，免得页面是空的
+      S.expire();
+      if (!S.read().orders.some(o => o.status === 'waiting')) try { S.addSamples(); } catch (e) { /* 例如已暂停下单，就保持原样 */ }
+      const first = C.demoUsers.find(d => S.read().users.some(x => x.id === d.id && !x.closed));
+      if (first) enter(first.id); else { S.reset(); enter(C.demoUsers[0].id); }
+    },
+    'trip-open': () => { ui.tripOpen = true; render(); },
+    'trip-close': () => { ui.tripOpen = false; render(); },
+    'trip-point': id => { ui.trip.pointId = id; render(); },
+    'trip-delay': id => { ui.trip.delay = id; render(); },
+    'trip-post': () => run(() => {
+      S.postTrip(me, { pointId: ui.trip.pointId, delay: ui.trip.delay, building: current(S.read()).building });
+      ui.tripOpen = false;
+    }, '已告诉大家'),
+    'trip-cancel': () => run(() => S.cancelTrip(me), '已取消预告'),
+    'ask-trip': id => {
+      const t = S.activeTrips(S.read()).find(x => x.userId === id);
+      if (!t) { toast('这位同学已经出发了'); return render(); }
+      ui.prefill = { pointId: t.pointId, building: t.building };
+      go('new');
+    },
     back: () => { if (pushed) history.back(); else show('home'); },
     'send-code': () => {
       try {
@@ -302,7 +329,10 @@
       setMe(t.value);
       show(OPEN.includes(tab) ? 'home' : tab);
       history.replaceState(null, '', '#' + tab);
-    } else if (t.id === 'point') $('#method-fields').innerHTML = V.methodFields(t.value, current(S.read()));
+    } else if (t.id === 'point') {
+      $('#method-fields').innerHTML = V.methodFields(t.value, current(S.read()));
+      tripHint();
+    } else if (t.id === 'building') tripHint();
     else if (t.name === 'wait') waitHint();
     else if ('spot' in t.dataset) ui.spot = t.value;
     else if (t.name === 'eta') ui.eta = Number(t.value);
