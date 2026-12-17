@@ -1,10 +1,13 @@
 // 订单、积分和信用分的规则。页面只能通过这里的函数改数据。
 // 现在数据存在浏览器里；以后要接真正的数据库，主要改这个文件。
 window.Store = (function () {
-  const KEY = 'campus-pickup-v2';
+  const KEY = 'campus-pickup-v3';
   const MIN = 60 * 1000;
   const MAX_PHOTOS = 12; // 只保留最近的照片，浏览器存储空间有限
   const C = window.CONFIG;
+
+  let sms = null;      // 刚发出的验证码
+  let verified = null; // 刚验证过、还没注册的手机号
 
   function fail(msg) { throw new Error(msg); }
 
@@ -81,6 +84,7 @@ window.Store = (function () {
     refund(s, o);
     o.status = 'cancelled';
     o.cancelReason = reason;
+    o.info = {}; // 订单结束就删除取餐信息
     o.closedAt = Date.now();
     if (o.issue) o.issue.resolved = true;
   }
@@ -176,6 +180,7 @@ window.Store = (function () {
     ids.forEach(id => {
       const o = myRun(s, runnerId, id);
       o.photoId = photoId;
+      o.info = {};
       o.status = 'delivered';
       o.closedAt = Date.now();
       pay(s, o);
@@ -199,11 +204,19 @@ window.Store = (function () {
   }
 
   // ---------- 演示数据 ----------
+  // 第 i 个取餐点的示例订单，送到某个演示同学住的楼。不写死地点，换学校也能用
+  function sampleOrder(s, uid, i, to, more) {
+    const p = C.pickupPoints[i % C.pickupPoints.length];
+    const info = { code: '5-22' + (10 + s.nextNo % 90), phone: '10000000003', shop: '示例面馆', item: '牛肉面', tail: '0003' };
+    const home = C.demoUsers.find(u => u.id === to).building;
+    return addOrder(s, uid, Object.assign({ pointId: p.id, info, building: home }, more));
+  }
+
   function addSamples(s) {
-    addOrder(s, 'zhou', { pointId: 'east', info: { shop: '老街面馆', item: '牛肉面', tail: '0003' }, building: '5号楼', reward: 3, wait: 45 });
-    addOrder(s, 'zhou', { pointId: 'south', info: { phone: '10000000003' }, building: '3号楼', reward: 2, wait: 45, note: '有汤，请拿稳' });
-    addOrder(s, 'chen', { pointId: 'west', info: { code: '5-2208' }, building: '3号楼', reward: 2, wait: 30 });
-    addOrder(s, 'lin', { pointId: 'west', info: { code: '2-1136' }, building: '3号楼', reward: 1, wait: 45 });
+    sampleOrder(s, 'zhou', 2, 'zhou', { reward: 3, wait: 45 });
+    sampleOrder(s, 'zhou', 1, 'lin', { reward: 2, wait: 45, note: '有汤，请拿稳' });
+    sampleOrder(s, 'chen', 0, 'chen', { reward: 2, wait: 30 });
+    sampleOrder(s, 'lin', 0, 'lin', { reward: 1, wait: 45 });
   }
 
   function reset() {
@@ -212,11 +225,11 @@ window.Store = (function () {
       settings: { open: true, announcement: C.announcement }
     };
     C.demoUsers.forEach(u => addUser(s, u));
-    const done = addOrder(s, 'lin', { pointId: 'west', info: { code: '3-0715' }, building: '3号楼', reward: 2, wait: 30 });
+    const done = sampleOrder(s, 'lin', 0, 'lin', { reward: 2, wait: 30 });
     accept(s, 'chen', [done.id], 10);
     deliver(s, 'chen', [done.id], 'sample');
     addSamples(s);
-    localStorage.removeItem('campus-pickup-v1'); // 清掉第一版的旧数据
+    ['campus-pickup-v1', 'campus-pickup-v2'].forEach(k => localStorage.removeItem(k)); // 清掉旧版本的数据
     write(s);
     return s;
   }
@@ -231,16 +244,40 @@ window.Store = (function () {
     },
 
     // ---------- 用户 ----------
-    register: d => change(s => {
-      const name = String(d.name || '').trim().slice(0, 12), phone = String(d.phone || '').trim();
-      if (!name) fail('请填写昵称');
+    // 演示版没有短信，验证码直接返回给页面显示。正式版要改成由服务器发送和核对
+    sendCode: phone => {
       if (!/^\d{11}$/.test(phone)) fail('请填写11位手机号');
+      sms = { phone, code: String(1000 + Math.floor(Math.random() * 9000)), at: Date.now() };
+      return sms.code;
+    },
+    // 验证通过：老用户返回用户，新号码返回 null，接着去填资料
+    login: (phone, code) => {
+      if (!sms || sms.phone !== phone || Date.now() - sms.at > 5 * MIN) fail('请先获取验证码');
+      if (sms.code !== String(code).trim()) fail('验证码不对');
+      verified = phone;
+      sms = null;
+      return read().users.find(u => u.phone === phone) || null;
+    },
+    verifiedPhone: () => verified,
+    closeAccount: uid => change(s => {
+      if (s.orders.some(o => (o.buyerId === uid && (o.status === 'waiting' || o.status === 'accepted')) || (o.runnerId === uid && o.status === 'accepted'))) fail('还有进行中的订单，完成后才能注销');
+      const u = user(s, uid);
+      Object.assign(u, { name: '已注销用户', phone: '', points: 0, closed: true });
+      s.ledger = s.ledger.filter(l => l.userId !== uid);
+      s.notices = s.notices.filter(n => n.userId !== uid);
+      s.orders.forEach(o => { if (o.buyerId === uid) o.note = ''; });
+    }),
+    register: d => change(s => {
+      const name = String(d.name || '').trim().slice(0, 12), phone = verified;
+      if (!name) fail('请填写昵称');
+      if (!phone) fail('请先验证手机号');
       if (s.users.some(u => u.phone === phone)) fail('这个手机号已经注册过');
       if (!C.buildings.includes(d.building)) fail('请选择楼栋');
       if (String(d.invite || '').trim().toUpperCase() !== C.inviteCode) fail('邀请码不对');
       if (!d.agree) fail('请先阅读并同意规则');
       const u = addUser(s, { id: 'u' + Date.now(), name, phone, building: d.building });
       notify(s, u.id, '欢迎加入！已送你 ' + C.signupPoints + ' 积分。');
+      verified = null;
       return u;
     }),
     updateProfile: (uid, d) => change(s => {

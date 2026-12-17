@@ -6,17 +6,24 @@
 
   const TABS = [['home', '首页', 'home'], ['run', '接单', 'run'], ['new', '下单', 'new'], ['orders', '订单', 'orders'], ['me', '我的', 'me']];
   const ADMIN_TABS = [['overview', '概况', 'overview'], ['a-orders', '订单', 'orders'], ['a-users', '用户', 'me'], ['a-settings', '设置', 'settings']];
-  const TITLES = { home: C.appName, run: '接单', new: '下单', orders: '我的订单', me: '我的', notices: '消息', rules: '互助规则', register: '注册',
+  const TITLES = { home: C.appName, run: '接单', new: '下单', orders: '我的订单', me: '我的', notices: '消息', rules: '互助规则', login: '登录', register: '填写资料', welcome: '',
     overview: '管理后台', 'a-orders': '全部订单', 'a-users': '用户', 'a-settings': '设置' };
 
   // 当前身份按窗口分别记录，所以可以开两个窗口扮演两个人；重新打开时沿用上次的
-  let me = sessionStorage.getItem('who') || localStorage.getItem('last-who') || C.demoUsers[0].id;
-  let tab = 'home';
+  // me 为空就是没登录
+  let me = sessionStorage.getItem('who') || localStorage.getItem('last-who') || '';
+  let tab = location.hash.slice(1) || 'home';
+  const OPEN = ['welcome', 'login', 'register']; // 不登录也能看的页面
   const ui = { onlyMine: true, point: '', picked: new Set(), eta: C.etaOptions[0], reporting: null, ordersTab: 'buy', prefill: null, q: '', status: '' };
 
   // 从取餐点的二维码进来（网址带 ?point=west），直接打开这个点的接单列表
   const fromQr = new URLSearchParams(location.search).get('point');
-  if (C.pickupPoints.some(p => p.id === fromQr)) { tab = 'run'; ui.point = fromQr; ui.onlyMine = false; }
+  if (C.pickupPoints.some(p => p.id === fromQr)) {
+    tab = 'run';
+    ui.point = fromQr;
+    ui.onlyMine = false;
+    history.replaceState(null, '', location.pathname + '#run');
+  }
 
   let toastTimer;
   function toast(msg) {
@@ -38,20 +45,23 @@
     localStorage.setItem('last-who', id);
     ui.picked.clear();
     ui.prefill = null;
+    seen = newestNotice();
   }
 
   // ---------- 显示 ----------
-  const current = s => s.users.find(u => u.id === me);
+  const current = s => s.users.find(u => u.id === me && !u.closed);
+  const isAdmin = () => me === 'admin';
+  const SUB = ['notices', 'rules', 'login', 'register']; // 左上角显示返回的页面
 
   function renderTop(s, u) {
     const unread = u ? s.notices.filter(n => n.userId === u.id && !n.read).length : 0;
-    $('#title').textContent = TITLES[tab];
+    $('#title').innerHTML = (SUB.includes(tab) ? `<button type="button" class="back" data-act="back" aria-label="返回">${V.icon('back')}</button>` : '') + TITLES[tab];
     $('#top-right').innerHTML = u ? `<span class="points"><b>${u.points}</b> 积分</span>
       <button type="button" class="bell" data-tab="notices" aria-label="消息，${unread} 条未读">${V.icon('bell')}${unread ? `<span>${unread}</span>` : ''}</button>` : '';
     document.title = (unread ? `(${unread}) ` : '') + C.appName + ' · 校园代取';
-    $('#who').innerHTML = s.users.map(x => `<option value="${x.id}">${V.esc(x.name)}（${V.esc(x.building)}）</option>`).join('')
-      + '<option value="admin">管理员</option><option value="register">＋ 注册新同学</option>';
-    $('#who').value = tab === 'register' ? 'register' : me;
+    $('#who').innerHTML = (me ? '' : '<option value="">未登录</option>') + s.users.filter(x => !x.closed).map(x => `<option value="${x.id}">${V.esc(x.name)}（${V.esc(x.building)}）</option>`).join('')
+      + '<option value="admin">管理员</option>';
+    $('#who').value = me;
   }
 
   function acceptButton(s) {
@@ -72,11 +82,17 @@
   function render() {
     S.expire();
     const s = S.read();
-    if (me !== 'admin' && !current(s)) setMe(s.users[0].id); // 例如重置后，注册的用户不存在了
+    if (me && !isAdmin() && !current(s)) setMe(''); // 例如重置后，注册的用户不存在了
     const u = current(s);
-    const tabs = u ? TABS : ADMIN_TABS;
-    if (tab !== 'register' && (u ? !V[tab] || ADMIN_TABS.some(t => t[0] === tab) : !ADMIN_TABS.some(t => t[0] === tab))) tab = tabs[0][0];
-    document.body.classList.toggle('admin', !u);
+    const tabs = isAdmin() ? ADMIN_TABS : u ? TABS : [];
+    // 当前身份不能看的页面，换成对应的第一页
+    const allowed = !me ? OPEN : tabs.map(t => t[0]).concat(u ? ['notices', 'rules'] : []);
+    if (!allowed.includes(tab) || (tab === 'register' && !S.verifiedPhone())) {
+      if (!me && !OPEN.includes(tab)) ui.next = tab; // 登录后接着去原来想看的页面
+      tab = allowed[0];
+    }
+    document.body.dataset.page = tab;
+    document.body.classList.toggle('guest', !me);
     renderTop(s, u);
     $('#nav').innerHTML = tabs.map(([id, label, ic]) =>
       `<button type="button" data-tab="${id}" ${id === tab ? 'aria-current="page"' : ''}>${V.icon(ic)}<span>${label}</span></button>`).join('');
@@ -90,12 +106,19 @@
     tick();
   }
 
+  // 切换页面，并记进浏览器历史，这样手机的返回键可以用
+  let pushed = 0;
   function go(t) {
+    if (t !== tab) { history.pushState(null, '', '#' + t); pushed++; }
+    show(t);
+  }
+
+  function show(t) {
     if (t !== 'new') ui.prefill = null;
     tab = t;
     ui.reporting = null;
     render();
-    if (t === 'notices') { S.readNotices(me); renderTop(S.read(), current(S.read())); }
+    if (tab === 'notices') { S.readNotices(me); renderTop(S.read(), current(S.read())); }
     window.scrollTo(0, 0);
   }
 
@@ -104,7 +127,7 @@
     const s = S.read();
     if (document.activeElement === $('#q')) $('#order-rows').innerHTML = V.orderRows(s, ui);
     else if (!main.querySelector('form')) return render();
-    if (me === 'admin' || current(s)) renderTop(s, current(s));
+    if (!me || isAdmin() || current(s)) renderTop(s, current(s));
     else render();
   }
 
@@ -158,7 +181,33 @@
   }
 
   // ---------- 按钮 ----------
+  // 登录成功后去哪里
+  function enter(id) {
+    setMe(id);
+    const next = ui.next && ui.next !== 'home' && V[ui.next] ? ui.next : 'home';
+    ui.next = null;
+    history.replaceState(null, '', '#' + next);
+    show(next);
+  }
+
   const ACTIONS = {
+    demo: () => enter(C.demoUsers[0].id),
+    back: () => { if (pushed) history.back(); else show('home'); },
+    'send-code': () => {
+      try {
+        const code = S.sendCode($('#login-phone').value.trim());
+        $('#code-hint').innerHTML = `演示版不发短信，验证码是 <b class="sms">${code}</b>`;
+        $('#login-code').focus();
+      } catch (e) { toast(e.message); }
+    },
+    logout: () => { setMe(''); ui.next = null; go('welcome'); },
+    'close-account': () => {
+      try { S.closeAccount(me); } catch (e) { return toast(e.message); }
+      setMe('');
+      ui.next = null;
+      go('welcome');
+      toast('账号已注销');
+    },
     reset: () => { ui.picked.clear(); run(S.reset, '演示数据已重置'); },
     call: () => toast('演示版不会真的拨号'),
     'at-point': id => { ui.point = id; ui.onlyMine = false; go('run'); },
@@ -219,10 +268,9 @@
   document.addEventListener('change', e => {
     const t = e.target;
     if (t.id === 'who') {
-      if (t.value === 'register') return go('register');
       setMe(t.value);
-      seen = newestNotice();
-      go(tab === 'register' ? 'home' : tab);
+      show(OPEN.includes(tab) ? 'home' : tab);
+      history.replaceState(null, '', '#' + tab);
     } else if (t.id === 'point') $('#method-fields').innerHTML = V.methodFields(t.value, current(S.read()));
     else if (t.name === 'wait') waitHint();
     else if (t.name === 'eta') ui.eta = Number(t.value);
@@ -242,13 +290,15 @@
   });
 
   const SUBMIT = {
+    'login-form': d => {
+      const u = S.login(d['login-phone'].trim(), d['login-code']);
+      if (u) { enter(u.id); toast('欢迎回来，' + u.name); } else go('register');
+    },
     'order-form': d => { S.createOrder(me, Object.assign({ info: d }, d)); ui.ordersTab = 'buy'; go('orders'); toast('下单成功'); },
     'profile-form': d => { S.updateProfile(me, { building: d.building, phone: d['my-phone'] }); render(); toast('已保存'); },
     'settings-form': d => { S.adminSettings(d); render(); toast('已保存'); },
     'register-form': d => {
-      setMe(S.register({ name: d.name, phone: d['reg-phone'], building: d.building, invite: d.invite, agree: d.agree }).id);
-      seen = newestNotice();
-      go('home');
+      enter(S.register({ name: d.name, building: d.building, invite: d.invite, agree: d.agree }).id);
       toast('注册成功');
     }
   };
@@ -256,6 +306,8 @@
     e.preventDefault();
     try { SUBMIT[e.target.id](Object.fromEntries(new FormData(e.target))); } catch (err) { toast(err.message); }
   });
+
+  window.addEventListener('popstate', () => { pushed = Math.max(0, pushed - 1); show(location.hash.slice(1) || 'home'); });
 
   window.addEventListener('storage', e => { if (e.key === S.KEY) { refresh(); announceNew(); } });
 

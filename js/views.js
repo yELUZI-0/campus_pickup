@@ -1,7 +1,7 @@
 // 每个页面长什么样。这里只负责把数据变成画面，不修改数据。
 // s = 全部数据，u = 当前用户，ui = 界面状态（选了哪个标签、勾了哪些订单等）
 window.Views = (function () {
-  const C = window.CONFIG, S = window.Store;
+  const C = window.CONFIG, S = window.Store, X = window.SCHOOL;
   const STATUS = { waiting: '等待接单', accepted: '已接单', delivered: '已送达', cancelled: '已取消' };
 
   // ---------- 小工具 ----------
@@ -26,6 +26,7 @@ window.Views = (function () {
     new: 'M12 5v14M5 12h14',
     orders: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',
     me: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
+    back: 'M15 5l-7 7 7 7',
     bell: 'M6 17v-6a6 6 0 0 1 12 0v6l2 2H4zM10 22h4',
     overview: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
     settings: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4'
@@ -238,7 +239,8 @@ window.Views = (function () {
         <button class="btn" type="submit">保存</button></form>
         <ul class="rows"><li><button type="button" class="row-btn" data-tab="rules"><span>互助规则</span><span class="muted">责任、信用分、隐私</span></button></li></ul>
         <p class="muted hint">想下次打开更快：在浏览器菜单里选“添加到主屏幕”。</p></section>
-      <section><h2>积分记录</h2><ul class="rows">${rows}</ul></section></div>`;
+      <section><h2>积分记录</h2><ul class="rows">${rows}</ul></section></div>
+      <div class="actions account">${btn('logout', '', '退出登录')}${btn('close-account', '', '注销账号', { cls: 'quiet', confirm: '删除昵称和手机号，确认？' })}</div>`;
   }
 
   function notices(s, u) {
@@ -249,9 +251,26 @@ window.Views = (function () {
 
   const rules = () => `<div class="cards">${C.rules.map(r => `<section class="panel rule"><h2>${esc(r.title)}</h2><ul>${r.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></section>`).join('')}</div>`;
 
+  // ---------- 欢迎、登录、注册 ----------
+  const welcome = () => `<section class="hero">
+      <p class="school">${esc(X.name)}</p>
+      <h1>${C.appName}</h1>
+      <p class="slogan">${C.slogan}</p>
+      <ol class="how"><li><b>下单</b>填好取餐信息和楼栋</li><li><b>有人顺路带</b>去取餐的同学一次带几份</li><li><b>楼下取餐</b>看照片就知道放在哪</li></ol>
+      <button type="button" class="btn accent wide" data-tab="login">手机号登录或注册</button>
+      <button type="button" class="btn ghost wide" data-act="demo">先用演示账号看看</button>
+      ${X.motto ? `<p class="motto">${esc(X.motto)}</p>` : ''}</section>`;
+
+  const login = (s, u, ui) => `<form id="login-form" class="panel narrow">
+      ${field('login-phone', '手机号', ui.phone || '', 'type="tel" required pattern="[0-9]{11}" maxlength="11" title="11位数字" autocomplete="off" placeholder="演示请随便编，例如 10000000009"')}
+      <div class="field"><label for="login-code">验证码</label><div class="with-btn">
+        <input id="login-code" name="login-code" type="text" inputmode="numeric" required maxlength="4" autocomplete="one-time-code">
+        ${btn('send-code', '', '获取验证码')}</div><p class="muted hint" id="code-hint" aria-live="polite">没注册过的手机号，验证后会自动进入注册。</p></div>
+      <button class="btn main wide" type="submit">下一步</button></form>`;
+
   const register = () => `<form id="register-form" class="panel narrow">
-      ${field('name', '昵称', '', 'type="text" required maxlength="12" autocomplete="off"')}
-      ${field('reg-phone', '手机号', '', 'type="tel" required pattern="[0-9]{11}" maxlength="11" title="11位数字" autocomplete="off" placeholder="演示请随便编，例如 10000000009"')}
+      <p class="notice ok">手机号 ${esc(S.verifiedPhone())} 已验证</p>
+      ${field('name', '昵称', '', 'type="text" required maxlength="12" autocomplete="off" placeholder="接单同学会看到"')}
       <div class="field"><label for="reg-building">住在哪栋楼</label><select id="reg-building" name="building">${buildingOptions('')}</select></div>
       ${field('invite', '邀请码', '', `type="text" required autocomplete="off" placeholder="演示邀请码：${C.inviteCode}"`)}
       <label class="check"><input type="checkbox" name="agree" required><span>我已阅读并同意互助规则，手机号只用于取餐和联系</span></label>
@@ -298,7 +317,7 @@ window.Views = (function () {
       <tbody id="order-rows">${orderRows(s, ui)}</tbody></table></div>`;
 
   const adminUsers = s => `<div class="table-wrap"><table><thead><tr><th>昵称</th><th>楼栋</th><th class="n">可用积分</th><th class="n">冻结</th><th class="n">信用分</th><th class="n">带过</th><th>接单</th><th>操作</th></tr></thead>
-      <tbody>${s.users.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.building)}</td><td class="n">${x.points}</td><td class="n">${x.frozen}</td><td class="n">${x.credit}</td><td class="n">${x.runs}</td>
+      <tbody>${s.users.filter(x => !x.closed).map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.building)}</td><td class="n">${x.points}</td><td class="n">${x.frozen}</td><td class="n">${x.credit}</td><td class="n">${x.runs}</td>
         <td>${S.blockReason(s, x.id) ? '不可以' : '可以'}</td>
         <td><div class="actions flat">${btn('grant', x.id, `送 ${C.grantPoints} 积分`)}${btn('pause', x.id, x.paused ? '恢复接单' : '暂停接单')}</div></td></tr>`).join('')}</tbody></table></div>`;
 
@@ -314,6 +333,7 @@ window.Views = (function () {
   }
 
   return {
+    welcome, login,
     home, run, new: newOrder, orders, me, notices, rules, register,
     overview, 'a-orders': adminOrders, 'a-users': adminUsers, 'a-settings': adminSettings,
     methodFields, runList, orderRows, filterOrders, esc, clock, when, left, icon, pointName, nameOf, STATUS

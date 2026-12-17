@@ -1,19 +1,14 @@
-// 项目设置：取餐点、楼栋、积分、信用分等。想改这些内容，只需要改这个文件。
+// 项目设置：积分、时间、信用分和规则。和学校有关的内容（校徽、取餐点、楼栋）在 schools/ 文件夹里。
+(function () {
+const building = i => window.SCHOOL.buildings[i % window.SCHOOL.buildings.length];
+
 window.CONFIG = {
   appName: '顺手带',
   slogan: '取餐路上，帮同学多拿一份',
 
-  // method 决定下单时要填什么：
-  //   code    = 凭取餐码
-  //   phone   = 凭完整手机号
-  //   counter = 在柜台上自己找（店名 + 餐品 + 手机尾号）
-  pickupPoints: [
-    { id: 'west', name: '西门外卖柜', method: 'code' },
-    { id: 'south', name: '南门外卖柜', method: 'phone' },
-    { id: 'east', name: '东门取餐台', method: 'counter' }
-  ],
-
-  buildings: ['1号楼', '2号楼', '3号楼', '5号楼', '教学楼A'],
+  // 取餐点和楼栋由学校模块提供，见 schools/ 文件夹
+  pickupPoints: window.SCHOOL.pickupPoints,
+  buildings: window.SCHOOL.buildings,
 
   // 积分
   signupPoints: 20,            // 新用户赠送的积分
@@ -42,9 +37,9 @@ window.CONFIG = {
 
   // 演示用的虚构同学，手机号都不是真实号码
   demoUsers: [
-    { id: 'lin', name: '小林', building: '3号楼', phone: '10000000001', runs: 1 },
-    { id: 'chen', name: '小陈', building: '3号楼', phone: '10000000002', runs: 6 },
-    { id: 'zhou', name: '小周', building: '5号楼', phone: '10000000003', runs: 0 }
+    { id: 'lin', name: '小林', building: building(2), phone: '10000000001', runs: 1 },
+    { id: 'chen', name: '小陈', building: building(2), phone: '10000000002', runs: 6 },
+    { id: 'zhou', name: '小周', building: building(3), phone: '10000000003', runs: 0 }
   ],
 
   // 规则页的内容。上面的信用分数值如果改了，这里的文字也要跟着改
@@ -66,9 +61,11 @@ window.CONFIG = {
     ] },
     { title: '隐私', items: [
       '接单之前，只能看到取餐点、楼栋、报酬和备注。',
-      '接单之后，接单人才能看到取餐信息。订单结束后不再显示。',
+      '接单之后，接单人才能看到取餐信息。订单结束后，取餐信息会删除。',
       '不得保存他人的手机号，或用于其他用途。',
+      '你可以随时在“我的”里注销账号，昵称和手机号会一并删除。',
       '任何人向你要登录验证码或支付验证码，都不要给。'
     ] }
   ]
 };
+})();
