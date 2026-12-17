@@ -135,12 +135,7 @@ main > h2:first-child, main > section:first-child > h2, .split > section:first-c
 }
 .strip span { color: var(--brand); font-size: 14px; font-weight: 600; text-align: right; }
 .strip b { white-space: nowrap; }
-main > .strip:first-child { margin-top: 0; }
-section + .strip, section + .trip { margin-top: 20px; }
-.trip h3 { margin-bottom: 8px; font-size: 16px; }
-.trip .actions { margin-top: 12px; }
-.trip-hint { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--brand-soft); font-size: 15px; }
-.trip-hint:empty { display: none; }
+.ticket h3 { text-wrap: balance; }
 .announce { margin-top: 18px; color: var(--muted); font-size: 14px; }
 .announce b { margin-right: 8px; color: var(--ink); }
 
@@ -233,7 +228,7 @@ dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .narrow { max-width: 560px; margin-inline: auto; }
 .field { border: 0; margin: 0 0 18px; padding: 0; min-width: 0; }
 .field > label, .field > legend { display: block; margin-bottom: 6px; padding: 0; font-weight: 600; font-size: 15px; }
-.field input, .field select, #q {
+.field input, .field select, .filters select, #q {
   width: 100%; min-height: 48px; padding: 0 12px; background-color: #fff; border: 1px solid var(--border); border-radius: 10px;
 }
 /* iPhone 会把下拉框压扁，所以去掉系统样式，自己画箭头 */
@@ -242,7 +237,7 @@ select {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23738091' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 12px center; background-size: 12px 8px;
 }
-.field select { padding-right: 34px; background-color: #fff; }
+.field select, .filters select { padding-right: 34px; background-color: #fff; }
 .demo-bar select { padding-right: 28px; background-color: transparent; background-position: right 9px center; }
 ::placeholder { color: #65707d; opacity: 1; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

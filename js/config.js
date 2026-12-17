@@ -20,8 +20,6 @@ window.CONFIG = {
   // 时间（分钟）
   waitOptions: [15, 30, 45],   // 没人接单时，等多久自动取消
   defaultWait: 30,
-  tripOptions: [0, 10, 20, 30],// 顺路预告：多久以后出发，0 是现在
-  tripKeep: 10,                // 到出发时间后，预告再保留多久
   etaOptions: [10, 20, 30],    // 接单人预计多久送到
   warnBefore: 2,               // 自动取消前多久提醒下单人
   lateCancel: 20,              // 超过预计时间这么久还没送到，下单人可以取消

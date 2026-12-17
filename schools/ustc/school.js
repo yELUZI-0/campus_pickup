@@ -15,16 +15,22 @@ window.SCHOOL = {
     bg: '#eef2f7'         // 页面背景
   },
 
-  // 下面的地点是占位，请换成学校里真实的名称
-  // method 决定下单时要填什么：
+  // 取餐点：id 用在二维码链接里，定下来以后不要改
+  // 还没确认每个门怎么取餐，所以没有写 method，由下单的同学自己选。
+  // 确认后可以加上，例如 { id: 'zhong-bei', name: '中区北门', method: 'code' }，下单时就不用选了：
   //   code    = 凭取餐码
   //   phone   = 凭完整手机号
-  //   counter = 在柜台上自己找（店名 + 餐品 + 手机尾号）
+  //   counter = 自己找（店名 + 餐品 + 手机尾号）
   pickupPoints: [
-    { id: 'west', name: '西门外卖柜', method: 'code' },
-    { id: 'south', name: '南门外卖柜', method: 'phone' },
-    { id: 'east', name: '东门取餐台', method: 'counter' }
+    { id: 'zhong-bei', name: '中区北门' },
+    { id: 'zhong-xi', name: '中区西门' },
+    { id: 'dong-bei', name: '东区北门' },
+    { id: 'dong-damen', name: '东区大门口' },
+    { id: 'dong-xiaoxi', name: '东区小西门' },
+    { id: 'xi-bei', name: '西区北门（大门）' },
+    { id: 'xi-dong', name: '西区东门' }
   ],
-  buildings: ['1号楼', '2号楼', '3号楼', '5号楼', '教学楼A'],
-  dropSpots: ['一楼大厅', '门口架子', '值班室旁'] // 送到楼下后放在哪里
+  // 送达地点：目前只有中区宿舍楼，调研后在这里接着加
+  buildings: ['中区1号宿舍楼', '中区2号宿舍楼', '中区3号宿舍楼', '中区4号宿舍楼', '中区5号宿舍楼', '中区6号宿舍楼'],
+  dropSpots: ['一楼大厅', '门口架子', '值班室旁'] // 占位：送到楼下后放在哪里，还没有调研
 };

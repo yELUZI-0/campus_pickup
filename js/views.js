@@ -153,21 +153,11 @@ window.Views = (function () {
   const waitingFor = (s, u) => s.orders.filter(o => o.status === 'waiting' && o.buyerId !== u.id);
   const isActive = o => o.status === 'waiting' || o.status === 'accepted' || (o.status === 'delivered' && !o.received && Date.now() - o.closedAt < 86400000);
 
-  const tripTime = t => t.leaveAt - Date.now() < 60000 ? '现在' : '约 ' + clock(t.leaveAt);
-  const tripPoint = t => esc(pointName(t));
-
-  // 下单时提示：有没有人正要去这个取餐点、回这栋楼
-  function tripHint(s, u, pointId, building) {
-    const t = S.activeTrips(s).find(x => x.userId !== u.id && x.pointId === pointId && x.building === building);
-    return t ? `${esc(nameOf(s, t.userId))} ${tripTime(t)}去${tripPoint(t)}，回${esc(building)}。下单后会马上通知 TA。` : '';
-  }
-
   // ---------- 首页 ----------
   function home(s, u, ui) {
     const active = s.orders.filter(o => o.buyerId === u.id && isActive(o));
     const running = S.carrying(s, u.id);
     const waiting = waitingFor(s, u);
-    const trips = S.activeTrips(s).filter(t => t.userId !== u.id);
     const here = waiting.filter(o => o.building === u.building).length;
     return `${s.settings.open ? '' : '<p class="notice bad">平台暂停下单，已有的订单照常进行。</p>'}
       <div class="tiles">
@@ -176,8 +166,6 @@ window.Views = (function () {
       </div>
       ${running.length ? `<button type="button" class="strip" data-tab="run"><b>你正在送 ${running.length} 份</b><span>去查看取餐信息</span></button>` : ''}
       ${active.length ? `<h2>进行中的订单</h2><div class="cards">${active.map(o => buyerCard(s, o)).join('')}</div>` : ''}
-      ${trips.length ? `<h2>正要去取餐的同学</h2><ul class="rows">${trips.map(t => `<li><div><b>${esc(nameOf(s, t.userId))}</b> ${tripTime(t)}出发
-        <p class="muted">${tripPoint(t)} → ${esc(t.building)}</p></div><button type="button" class="btn" data-act="ask-trip" data-id="${t.userId}">请 TA 带</button></li>`).join('')}</ul>` : ''}
       <h2>各取餐点在等的单</h2>
       <ul class="rows">${C.pickupPoints.map(p => {
         const n = waiting.filter(o => o.pointId === p.id).length;
@@ -196,8 +184,7 @@ window.Views = (function () {
         <select id="point" name="pointId">${C.pickupPoints.map(x => `<option value="${x.id}" ${x.id === point ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
       <div id="method-fields"></div>
       <div class="field"><label for="building">送到哪栋楼下</label>
-        <select id="building" name="building">${buildingOptions(p.building || u.building)}</select>
-        <p class="trip-hint" id="trip-hint" aria-live="polite"></p></div>
+        <select id="building" name="building">${buildingOptions(p.building || u.building)}</select></div>
       <fieldset class="field"><legend>给接单同学的报酬</legend>${choices('reward', C.rewardOptions, p.reward || C.defaultReward, '积分')}</fieldset>
       <fieldset class="field"><legend>最多等多久</legend>${choices('wait', C.waitOptions, C.defaultWait, '分钟')}
         <p class="muted hint" id="wait-hint"></p></fieldset>
@@ -207,11 +194,18 @@ window.Views = (function () {
     </form>`;
   }
 
-  // 取餐点不同，要填的内容也不同
-  function methodFields(pointId, u) {
-    const p = C.pickupPoints.find(x => x.id === pointId);
-    if (p.method === 'code') return field('code', '取餐码', '', 'type="text" required maxlength="20" autocomplete="off" placeholder="例如：3-0715"');
-    if (p.method === 'phone') return field('phone', '点外卖用的手机号', u.phone, 'type="tel" required pattern="[0-9]{11}" maxlength="11" title="11位手机号"');
+  // 取餐方式不同，要填的内容也不同。取餐点没有规定方式时，让下单的人选
+  const METHODS = [['code', '凭取餐码'], ['phone', '凭手机号'], ['counter', '自己找，没有码']];
+  function methodFields(pointId, u, chosen) {
+    const fixed = C.pickupPoints.find(x => x.id === pointId).method;
+    const method = fixed || chosen || 'code';
+    return (fixed ? '' : `<div class="field"><label for="method">怎么取餐</label><select id="method" name="method">${
+      METHODS.map(([id, text]) => `<option value="${id}" ${id === method ? 'selected' : ''}>${text}</option>`).join('')}</select></div>`) + infoFields(method, u);
+  }
+
+  function infoFields(method, u) {
+    if (method === 'code') return field('code', '取餐码', '', 'type="text" required maxlength="20" autocomplete="off" placeholder="例如：3-0715"');
+    if (method === 'phone') return field('phone', '点外卖用的手机号', u.phone, 'type="tel" required pattern="[0-9]{11}" maxlength="11" title="11位手机号"');
     return '<div class="two">' + field('shop', '店名', '', 'type="text" required maxlength="20"') + field('item', '餐品', '', 'type="text" required maxlength="20"') + '</div>'
       + field('tail', '手机尾号后4位', u.phone.slice(-4), 'type="tel" required pattern="[0-9]{4}" maxlength="4" title="4位数字"');
   }
@@ -248,17 +242,11 @@ window.Views = (function () {
     }).join('');
   }
 
-  // 顺路预告：告诉大家我要去哪里取餐
-  function tripPanel(s, u, ui) {
-    const mine = S.activeTrips(s).find(t => t.userId === u.id);
-    if (mine) return `<div class="panel trip"><p><b>你说了${tripTime(mine)}去${tripPoint(mine)}，回${esc(mine.building)}</b></p>
-      <p class="muted">有顺路的新单会通知你。</p><div class="actions">${btn('trip-cancel', '', '不去了')}</div></div>`;
-    if (!ui.tripOpen) return `<button type="button" class="strip" data-act="trip-open"><b>我正要去取餐</b><span>说一声，有顺路的单会通知你</span></button>`;
-    const label = m => m ? m + ' 分钟后' : '现在';
-    return `<div class="panel trip"><h3>去哪里取餐</h3>${segment('trip-point', C.pickupPoints.map(p => [p.id, p.name]), ui.trip.pointId)}
-      <h3>什么时候去</h3>${segment('trip-delay', C.tripOptions.map(m => [String(m), label(m)]), ui.trip.delay)}
-      <p class="muted">取完回${esc(u.building)}。楼栋可以在“我的”里改。</p>
-      <div class="actions">${btn('trip-post', '', '告诉大家', { cls: 'main' })}${btn('trip-close', '', '返回', { cls: 'quiet' })}</div></div>`;
+  // 取餐点少就排成一行按钮，多了用下拉框
+  function pointFilter(value) {
+    if (C.pickupPoints.length <= 4) return segment('point', [['', '全部']].concat(C.pickupPoints.map(p => [p.id, p.name])), value);
+    return `<select id="run-point" aria-label="按取餐点筛选"><option value="">全部取餐点</option>${C.pickupPoints.map(p =>
+      `<option value="${p.id}" ${p.id === value ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`;
   }
 
   function run(s, u, ui) {
@@ -272,10 +260,10 @@ window.Views = (function () {
       ${rewardTag(o)}</label></article>`).join('');
     const none = all.length ? empty('这里暂时没有订单。', btn('show-all', '', '看看全部'))
       : empty('暂时没有等待接单的订单。', btn('samples', '', '放几单示例进来'));
-    return `${running(s, u, ui)}${tripPanel(s, u, ui)}
+    return `${running(s, u, ui)}
       <h2>可以顺路带的</h2>
       <div class="filters">${segment('scope', [['mine', '送到' + u.building], ['all', '全部楼栋']], ui.onlyMine ? 'mine' : 'all')}
-        ${segment('point', [['', '全部']].concat(C.pickupPoints.map(p => [p.id, p.name])), ui.point)}</div>
+        ${pointFilter(ui.point)}</div>
       ${blocked ? `<p class="notice bad">${blocked}。</p>` : ''}
       ${cards ? `<div class="cards">${cards}</div><div class="panel"><fieldset class="field"><legend>大约多久送到</legend>${choices('eta', C.etaOptions, ui.eta, '分钟')}</fieldset>
         <button type="button" class="btn main wide" data-act="accept" id="accept"></button>
@@ -406,6 +394,6 @@ window.Views = (function () {
     welcome, login,
     home, run, new: newOrder, orders, order, me, notices, rules, register,
     overview, 'a-orders': adminOrders, 'a-users': adminUsers, 'a-settings': adminSettings,
-    tripHint, methodFields, runList, orderRows, filterOrders, esc, clock, when, left, icon, pointName, nameOf, STATUS
+    methodFields, runList, orderRows, filterOrders, esc, clock, when, left, icon, pointName, nameOf, STATUS
   };
 })();
