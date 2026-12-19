@@ -1,1 +1,3 @@
 .DS_Store
+cloud/functions/api/shared/
+node_modules/

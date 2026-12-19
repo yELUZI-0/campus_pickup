@@ -70,7 +70,8 @@ window.Views = (function () {
 
   function photo(s, o) {
     const src = o.photoId === 'sample' ? sample : s.photos[o.photoId];
-    return src ? `<img class="photo" src="${esc(src)}" alt="送达位置照片">` : '<p class="muted">照片已过期清理。</p>';
+    if (src) return `<img class="photo" src="${esc(src)}" alt="送达位置照片">`;
+    return `<p class="muted">${S.cloud && src !== '' ? '正在下载照片…' : '照片已过期清理。'}</p>`;
   }
 
   function issueView(o, ui) {
@@ -142,7 +143,7 @@ window.Views = (function () {
         <div class="status ${o.status}${o.received ? ' received' : ''}" ${o.status === 'waiting' ? `data-urgent="${o.deadline}"` : ''}><h2>${h.text}</h2><p>${h.sub}</p></div>
         <div class="panel">${o.status === 'cancelled' ? '' : steps(o)}${o.status === 'delivered' ? photo(s, o) : ''}${issueView(o, ui)}
           ${actions ? `<div class="actions">${actions}</div>` : ''}</div>
-        ${buyer && o.status === 'waiting' ? `<div class="panel demo"><p>一个人演示时，可以让系统扮演接单同学，几秒走完全程。</p>${btn('simulate', o.id, '模拟接单并送达')}</div>` : ''}
+        ${buyer && o.status === 'waiting' && !S.cloud ? `<div class="panel demo"><p>一个人演示时，可以让系统扮演接单同学，几秒走完全程。</p>${btn('simulate', o.id, '模拟接单并送达')}</div>` : ''}
       </section><section>
         <h2>订单经过</h2><ol class="timeline panel">${o.events.slice().reverse().map(e => `<li><time>${when(e.at)}</time><span>${esc(e.text)}</span></li>`).join('')}</ol>
         <h2>订单信息</h2><dl class="panel">${row('编号', '#' + o.no)}${row('取餐点', esc(pointName(o)))}${row('取餐信息', esc(own || ''))}${row('送到', esc(o.building))}
@@ -298,7 +299,7 @@ window.Views = (function () {
         <ul class="rows"><li><button type="button" class="row-btn" data-tab="rules"><span>互助规则</span><span class="muted">责任、信用分、隐私</span></button></li></ul>
         <p class="muted hint">想下次打开更快：在浏览器菜单里选“添加到主屏幕”。</p></section>
       <section><h2>积分记录</h2><ul class="rows">${rows}</ul></section></div>
-      <div class="actions account">${btn('logout', '', '退出登录')}${btn('close-account', '', '注销账号', { cls: 'quiet', confirm: '删除昵称和手机号，确认？' })}</div>`;
+      <div class="actions account">${btn('logout', '', S.cloud ? '换一个身份' : '退出登录')}${S.cloud ? '' : btn('close-account', '', '注销账号', { cls: 'quiet', confirm: '删除昵称和手机号，确认？' })}</div>`;
   }
 
   function notices(s, u) {
@@ -310,14 +311,25 @@ window.Views = (function () {
   const rules = () => `<div class="cards">${C.rules.map(r => `<section class="panel rule"><h2>${esc(r.title)}</h2><ul>${r.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></section>`).join('')}</div>`;
 
   // ---------- 欢迎、登录、注册 ----------
-  const welcome = () => `<section class="hero">
+  const welcome = s => `<section class="hero">
       <p class="school">${esc(X.name)}</p>
       <h1>${C.appName}</h1>
       <p class="slogan">${C.slogan}</p>
       <ol class="how"><li><b>下单</b>填好取餐信息和楼栋</li><li><b>有人顺路带</b>去取餐的同学一次带几份</li><li><b>楼下取餐</b>看照片就知道放在哪</li></ol>
-      <button type="button" class="btn accent wide" data-tab="login">手机号登录或注册</button>
-      <button type="button" class="btn ghost wide" data-act="demo">先用演示账号看看</button>
+      ${S.cloud ? joinCloud(s) : `<button type="button" class="btn accent wide" data-tab="login">手机号登录或注册</button>
+      <button type="button" class="btn ghost wide" data-act="demo">先用演示账号看看</button>`}
       ${X.motto ? `<p class="motto">${esc(X.motto)}</p>` : ''}</section>`;
+
+  // 联网测试版：先填口令，再选一个测试身份
+  function joinCloud(s) {
+    if (!S.joined()) return `<form id="join-form"><label for="join-code">联网测试版，请输入测试口令</label>
+      <input id="join-code" name="join-code" type="text" required maxlength="20" autocomplete="off" autocapitalize="characters">
+      <button class="btn accent wide" type="submit">进入</button></form>`;
+    return `<p class="ask-who">这部手机扮演谁？</p><div class="who-list">${s.users.filter(x => !x.closed).map(x =>
+      btn('pick-me', x.id, `${esc(x.name)}<small>${esc(x.building)}</small>`, { cls: 'ghost' })).join('')}${btn('pick-me', 'admin', '管理员<small>看后台</small>', { cls: 'ghost' })}</div>`;
+  }
+
+  const offline = () => empty('连不上服务器，请检查网络。', btn('retry', '', '再试一次'));
 
   const login = (s, u, ui) => `<form id="login-form" class="panel narrow">
       ${field('login-phone', '手机号', ui.phone || '', 'type="tel" required pattern="[0-9]{11}" maxlength="11" title="11位数字" autocomplete="off" placeholder="演示请随便编，例如 10000000009"')}
@@ -391,7 +403,7 @@ window.Views = (function () {
   }
 
   return {
-    welcome, login,
+    welcome, login, offline,
     home, run, new: newOrder, orders, order, me, notices, rules, register,
     overview, 'a-orders': adminOrders, 'a-users': adminUsers, 'a-settings': adminSettings,
     methodFields, runList, orderRows, filterOrders, esc, clock, when, left, icon, pointName, nameOf, STATUS

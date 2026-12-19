@@ -1,4 +1,5 @@
-// 处理点击、输入和刷新。画面在 views.js，规则在 store.js。
+// 处理点击、输入和刷新。画面在 views.js，规则在 rules.js。
+// 数据 S 有两种：演示版立刻完成，联网版要等网络，所以修改数据的地方都写了 await。
 (function () {
   const C = window.CONFIG, S = window.Store, V = window.Views;
   const $ = sel => document.querySelector(sel);
@@ -42,17 +43,31 @@
   }
 
   // 执行一个操作：成功就提示并刷新，失败就显示原因
-  function run(fn, ok) {
-    try { fn(); if (ok) toast(ok); } catch (e) { toast(e.message); }
+  let busy = false; // 上一个操作还没完成时，不接受新的，免得重复提交
+  async function attempt(fn) {
+    if (busy) return false;
+    busy = true;
+    const slow = S.cloud && setTimeout(() => document.body.classList.add('busy'), 250);
+    try { await fn(); return true; } catch (e) { toast(e.message); return false; } finally {
+      busy = false;
+      clearTimeout(slow);
+      document.body.classList.remove('busy');
+    }
+  }
+
+  async function run(fn, ok) {
+    if (busy) return;
+    if (await attempt(fn) && ok) toast(ok);
     render();
   }
 
-  function setMe(id) {
+  async function setMe(id) {
     me = id;
     sessionStorage.setItem('who', id);
     localStorage.setItem('last-who', id);
     ui.picked.clear();
     ui.prefill = null;
+    if (S.cloud) await S.as(id);
     seen = newestNotice();
   }
 
@@ -98,7 +113,7 @@
   function render() {
     S.expire();
     const s = S.read();
-    if (me && !isAdmin() && !current(s)) setMe(''); // 例如重置后，注册的用户不存在了
+    if (me && !isAdmin() && !current(s)) setMe('').catch(() => {}); // 例如重置后，注册的用户不存在了
     const u = current(s);
     const tabs = isAdmin() ? ADMIN_TABS : u ? TABS : [];
     // 当前身份不能看的页面，换成对应的第一页
@@ -117,6 +132,9 @@
       ui.picked = new Set([...ui.picked].filter(id => visible.some(o => o.id === id)));
     }
     main.innerHTML = V[tab](s, u, ui);
+    if (S.cloud && (tab === 'order' || tab === 'overview')) {
+      s.orders.filter(o => tab === 'order' ? o.id === ui.orderId : o.issue && !o.issue.resolved).forEach(o => S.photo(o.photoId));
+    }
     if (tab === 'new' && $('#point')) { methodFields((ui.prefill || {}).method); waitHint(); }
     if (tab === 'run') acceptButton(s);
     tick();
@@ -136,8 +154,14 @@
     ui.orderId = id || '';
     ui.reporting = null;
     render();
-    if (tab === 'notices') { S.readNotices(me); renderTop(S.read(), current(S.read())); }
     window.scrollTo(0, 0);
+    if (tab === 'notices') markRead();
+  }
+
+  async function markRead() {
+    if (!S.read().notices.some(n => n.userId === me && !n.read)) return;
+    try { await S.readNotices(me); } catch (e) { return; } // 没标记成也不影响看消息
+    renderTop(S.read(), current(S.read()));
   }
 
   // 数据在别处变了：马上更新。正在填表或搜索时，不打断输入
@@ -219,8 +243,8 @@
 
   // ---------- 按钮 ----------
   // 登录成功后去哪里
-  function enter(id) {
-    setMe(id);
+  async function enter(id) {
+    await setMe(id);
     const next = ui.next && ui.next !== 'home' && V[ui.next] ? ui.next : 'home';
     ui.next = null;
     history.replaceState(null, '', '#' + next);
@@ -228,6 +252,9 @@
   }
 
   const ACTIONS = {
+    'pick-me': id => attempt(() => enter(id)),
+    retry: () => location.reload(),
+    'leave-cloud': () => { S.leave(); setMe('').catch(() => {}); go('welcome'); },
     demo: () => {
       // 示例订单会过期。隔几天再打开时补几单，免得页面是空的
       S.expire();
@@ -243,7 +270,11 @@
         $('#login-code').focus();
       } catch (e) { toast(e.message); }
     },
-    logout: () => { setMe(''); ui.next = null; go('welcome'); },
+    logout: async () => {
+      ui.next = null;
+      await attempt(() => setMe(''));
+      go('welcome');
+    },
     'close-account': () => {
       try { S.closeAccount(me); } catch (e) { return toast(e.message); }
       setMe('');
@@ -257,10 +288,10 @@
     scope: id => { ui.onlyMine = id === 'mine'; render(); },
     point: id => { ui.point = id; render(); },
     'show-all': () => { ui.onlyMine = false; ui.point = ''; render(); },
-    samples: () => run(() => { S.addSamples(); ui.onlyMine = false; ui.point = ''; }, '已放入示例订单'),
+    samples: () => run(async () => { await S.addSamples(); ui.onlyMine = false; ui.point = ''; }, '已放入示例订单'),
     accept: () => {
       const n = ui.picked.size;
-      run(() => { S.acceptOrders(me, [...ui.picked], ui.eta); ui.picked.clear(); window.scrollTo(0, 0); }, `已接 ${n} 单`);
+      run(async () => { await S.acceptOrders(me, [...ui.picked], ui.eta); ui.picked.clear(); window.scrollTo(0, 0); }, `已接 ${n} 单`);
     },
     taken: id => run(() => S.toggleTaken(me, id)),
     sample: ids => run(() => S.deliverOrders(me, ids.split(','), 'sample', ui.spot), '已送达，积分到账'),
@@ -278,7 +309,7 @@
     },
     'open-report': id => { ui.reporting = id; render(); },
     'close-report': () => { ui.reporting = null; render(); },
-    report: (id, b) => run(() => { S.report(me, id, b.dataset.text); ui.reporting = null; }, '已报告给管理员'),
+    report: (id, b) => run(async () => { await S.report(me, id, b.dataset.text); ui.reporting = null; }, '已报告给管理员'),
     'orders-tab': id => { ui.ordersTab = id; render(); },
     status: id => { ui.status = id; render(); },
     export: exportOrders,
@@ -310,10 +341,11 @@
     ACTIONS[b.dataset.act](b.dataset.id, b);
   });
 
-  document.addEventListener('change', e => {
+  document.addEventListener('change', async e => {
     const t = e.target;
     if (t.id === 'who') {
-      setMe(t.value);
+      const id = t.value;
+      if (S.cloud) { if (!await attempt(() => setMe(id))) return render(); } else setMe(id);
       show(OPEN.includes(tab) ? 'home' : tab);
       history.replaceState(null, '', '#' + tab);
     } else if (t.id === 'point' || t.id === 'method') methodFields($('#method') && $('#method').value);
@@ -341,9 +373,10 @@
       const u = S.login(d['login-phone'].trim(), d['login-code']);
       if (u) { enter(u.id); toast('欢迎回来，' + u.name); } else go('register');
     },
-    'order-form': d => { S.createOrder(me, Object.assign({ info: d }, d)); ui.ordersTab = 'buy'; go('orders'); toast('下单成功'); },
-    'profile-form': d => { S.updateProfile(me, { building: d.building, phone: d['my-phone'] }); render(); toast('已保存'); },
-    'settings-form': d => { S.adminSettings(d); render(); toast('已保存'); },
+    'join-form': async d => { await S.join(d['join-code']); render(); },
+    'order-form': async d => { await S.createOrder(me, Object.assign({ info: d }, d)); ui.ordersTab = 'buy'; go('orders'); toast('下单成功'); },
+    'profile-form': async d => { await S.updateProfile(me, { building: d.building, phone: d['my-phone'] }); render(); toast('已保存'); },
+    'settings-form': async d => { await S.adminSettings(d); render(); toast('已保存'); },
     'register-form': d => {
       enter(S.register({ name: d.name, building: d.building, invite: d.invite, agree: d.agree }).id);
       toast('注册成功');
@@ -351,7 +384,8 @@
   };
   document.addEventListener('submit', e => {
     e.preventDefault();
-    try { SUBMIT[e.target.id](Object.fromEntries(new FormData(e.target))); } catch (err) { toast(err.message); }
+    const d = Object.fromEntries(new FormData(e.target));
+    attempt(() => SUBMIT[e.target.id](d));
   });
 
   window.addEventListener('popstate', () => { pushed = Math.max(0, pushed - 1); readHash(); show(tab, ui.orderId); });
@@ -364,5 +398,27 @@
     tick();
   }, 1000);
 
-  render();
+  if (!S.cloud) render();
+  else {
+    S.onChange(() => { refresh(); announceNew(); });
+    S.startPolling();
+    start();
+  }
+
+  // 联网版打开时先取数据，取到才显示
+  async function start() {
+    // 扫带口令的二维码进来（网址带 #join=口令），自动填好
+    const invite = /^#join=(\w+)$/.exec(location.hash);
+    if (invite) { history.replaceState(null, '', location.pathname + location.search); readHash(); }
+    main.innerHTML = '<p class="empty">正在连接…</p>';
+    try {
+      if (invite && !S.joined()) await S.join(invite[1]);
+      if (S.joined()) await setMe(me);
+    } catch (e) {
+      toast(e.message);
+      if (S.joined()) { main.innerHTML = V.offline(); return; }
+      me = '';
+    }
+    render();
+  }
 })();

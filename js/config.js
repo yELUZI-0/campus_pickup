@@ -6,6 +6,10 @@ window.CONFIG = {
   appName: '顺手带',
   slogan: '取餐路上，帮同学多拿一份',
 
+  // 联网版：网页放在 cloudHost 上时，数据存在腾讯云，所有手机共用；放在别处（例如 GitHub）就是演示版
+  cloudHost: 'campus-pickup-d1gfst2u59c9909db-1563874840.tcloudbaseapp.com',
+  cloudApi: 'https://campus-pickup-d1gfst2u59c9909db-1563874840.ap-shanghai.app.tcloudbase.com/api',
+
   // 取餐点、楼栋和放餐位置由学校模块提供，见 schools/ 文件夹
   pickupPoints: window.SCHOOL.pickupPoints,
   buildings: window.SCHOOL.buildings,

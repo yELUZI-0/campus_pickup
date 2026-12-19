@@ -1,0 +1,8 @@
+{
+  "$schema": "https://static.cloudbase.net/cli/cloudbaserc.schema.json",
+  "envId": "campus-pickup-d1gfst2u59c9909db",
+  "functionRoot": "functions",
+  "functions": [
+    { "name": "api", "timeout": 15, "memorySize": 1024, "runtime": "Nodejs24.11", "handler": "index.main", "installDependency": false }
+  ]
+}
