@@ -1,5 +1,6 @@
 // 联网版的云函数：网页的每个请求都到这里。流程是 读数据 → 按规则修改 → 写回数据库 → 把这个人能看的部分发回去。
 // 规则在 shared/rules.js，由 cloud/deploy.sh 从 js/ 复制过来，不要直接改那一份。
+const { execute } = require('./requests');
 const crypto = require('crypto');
 const tcb = require('@cloudbase/node-sdk');
 
@@ -75,7 +76,11 @@ async function handle(q) {
     const first = !s.users.length; // 数据库还是空的，放入演示数据
     if (first) Object.assign(s, R.newState(), { wipe: true });
     let n = R.expire(s), version = s.version, result;
-    if (action) { result = apply(s, me, action, args); n = 1; }
+    if (action) {
+      const outcome = execute(s, q, () => apply(s, me, action, args));
+      result = outcome.result;
+      if (!outcome.replay) n = 1;
+    }
     if (n || first) {
       version = await rpc('commit_state', {
         p_version: s.version, p_next_no: s.nextNo, p_settings: s.settings, p_next_due: R.nextDue(s), p_wipe: !!s.wipe, p_changes: diff(before, s)

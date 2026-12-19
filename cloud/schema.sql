@@ -27,7 +27,7 @@ grant select, insert, update, delete on public.app_state, public.app_users, publ
 
 -- 一次取出全部数据。口令不对返回 {"bad": true}；没有变化返回 {"same": true}
 create or replace function public.load_state(p_hash text, p_version bigint, p_now bigint) returns jsonb
-language plpgsql security invoker set search_path = public, pg_temp as $$
+language plpgsql stable security invoker set search_path = public, pg_temp as $$
 declare st public.app_state%rowtype;
 begin
   select * into st from app_state where id = 1;
@@ -36,7 +36,13 @@ begin
   return jsonb_build_object(
     'version', st.version, 'nextNo', st.next_no, 'settings', st.settings,
     'users',   (select coalesce(jsonb_agg(data order by id), '[]') from app_users),
-    'orders',  (select coalesce(jsonb_agg(data order by (data->>'no')::int desc), '[]') from (select data from app_orders order by (data->>'no')::int desc limit 500) t),
+    -- 版本和明细用同一个快照。历史记录限量，未结订单和待处理问题始终可见。
+    'orders', (select coalesce(jsonb_agg(data order by no desc), '[]') from (
+      select data, (data->>'no')::int as no,
+             row_number() over (order by (data->>'no')::int desc) as pos
+      from app_orders
+    ) t where pos <= 500 or data->>'status' in ('waiting', 'accepted')
+        or data #>> '{issue,resolved}' = 'false'),
     'ledger',  (select coalesce(jsonb_agg(data order by id desc), '[]') from (select id, data from app_ledger order by id desc limit 1000) t),
     'notices', (select coalesce(jsonb_agg(data order by id desc), '[]') from app_notices));
 end $$;

@@ -62,12 +62,12 @@
   }
 
   async function setMe(id) {
+    if (S.cloud && S.joined()) await S.as(id);
     me = id;
     sessionStorage.setItem('who', id);
     localStorage.setItem('last-who', id);
     ui.picked.clear();
     ui.prefill = null;
-    if (S.cloud) await S.as(id);
     seen = newestNotice();
   }
 
@@ -400,7 +400,11 @@
 
   if (!S.cloud) render();
   else {
-    S.onChange(() => { refresh(); announceNew(); });
+    S.onChange(() => {
+      if (!S.joined()) { setMe(''); go('welcome'); return; }
+      refresh();
+      announceNew();
+    });
     S.startPolling();
     start();
   }
@@ -414,6 +418,7 @@
     try {
       if (invite && !S.joined()) await S.join(invite[1]);
       if (S.joined()) await setMe(me);
+      else me = '';
     } catch (e) {
       toast(e.message);
       if (S.joined()) { main.innerHTML = V.offline(); return; }

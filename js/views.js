@@ -103,11 +103,17 @@ window.Views = (function () {
     return { text: '已取消', sub: `${esc(o.cancelReason)}，${o.reward} 积分已退回` };
   }
 
-  // 列表里的订单：只放状态和最常用的按钮，其余在详情页
+  function callLink(o) {
+    if (!S.cloud) return btn('call', o.id, '打电话');
+    const phone = o.contactPhone;
+    return /^\d{11}$/.test(phone) ? `<a class="btn" href="tel:${phone}">打电话</a>` : '';
+  }
+
+  // 列表里的订单只放状态和最常用的按钮，其余在详情页
   function buyerCard(s, o) {
     const h = headline(s, o, true);
     const main = o.status === 'waiting' ? btn('extend', o.id, '多等 15 分钟')
-      : o.status === 'accepted' ? btn('call', o.id, '打电话')
+      : o.status === 'accepted' ? callLink(o)
       : o.status === 'delivered' && !o.received && !openIssue(o) ? btn('receive', o.id, '取到了，谢谢', { cls: 'main' })
       : isActive(o) ? '' : btn('again', o.id, '再来一单');
     const more = o.status === 'delivered' && !o.received ? '看照片和详情' : '查看详情';
@@ -134,7 +140,7 @@ window.Views = (function () {
     const open = o.status === 'waiting' || o.status === 'accepted';
     const actions = !buyer ? (admin && open ? btn('admin-cancel', o.id, '取消并退回积分', { confirm: '确认取消？' }) : '')
       : o.status === 'waiting' ? btn('extend', o.id, '多等 15 分钟') + btn('cancel', o.id, '取消订单', { cls: 'quiet', confirm: '确认取消？' })
-      : o.status === 'accepted' ? btn('call', o.id, '打电话') + (veryLate ? btn('cancel-late', o.id, '太久了，取消订单', { confirm: '确认取消？' }) : '') + reportButton(o, ui)
+      : o.status === 'accepted' ? callLink(o) + (veryLate ? btn('cancel-late', o.id, '太久了，取消订单', { confirm: '确认取消？' }) : '') + reportButton(o, ui)
       : o.status === 'delivered' && !o.received ? (openIssue(o) ? '' : btn('receive', o.id, '取到了，谢谢', { cls: 'main' })) + reportButton(o, ui)
       : btn('again', o.id, '再来一单');
     const row = (k, v) => v ? `<div><dt>${k}</dt><dd>${v}</dd></div>` : '';
@@ -191,7 +197,7 @@ window.Views = (function () {
         <p class="muted hint" id="wait-hint"></p></fieldset>
       ${field('note', '备注（选填）', p.note || '', 'type="text" maxlength="60" placeholder="例如：有汤，请拿稳"')}
       <button class="btn main wide" type="submit">下单</button>
-      <p class="muted hint">接单同学会看到你的取餐信息和手机号，仅用于取餐和联系。请不要填写登录或支付验证码。</p>
+      <p class="muted hint">测试请用虚构信息。接单后对方可见取餐信息，联网版双方可查看联系号码。备注对所有接单人可见。请不要填写登录或支付验证码。</p>
     </form>`;
   }
 
@@ -222,8 +228,8 @@ window.Views = (function () {
       ${pickupInfo(o)}${o.note ? `<p>备注：${esc(o.note)}</p>` : ''}
       <p class="muted">下单人：${esc(nameOf(s, o.buyerId))}，预计 <time>${clock(o.eta)}</time> 前送到${Date.now() > o.eta ? '，<b class="late">已超时</b>' : ''}</p>
       ${issueView(o, ui)}
-      <div class="actions">${btn('taken', o.id, o.takenAt ? '✓ 已取到' : '取到了', { cls: o.takenAt ? 'on' : '' })}${btn('call', o.id, '打电话')}
-        ${reportButton(o, ui)}${o.takenAt ? '' : btn('give-back', o.id, '取不了', { cls: 'quiet', confirm: '扣2信用分，确认？' })}</div></div></article>`;
+      <div class="actions">${btn('taken', o.id, o.takenAt ? '✓ 已取到' : '取到了', { cls: o.takenAt ? 'on' : '' })}${callLink(o)}
+        ${reportButton(o, ui)}${o.takenAt || openIssue(o) ? '' : btn('give-back', o.id, '取不了', { cls: 'quiet', confirm: '扣2信用分，确认？' })}</div></div></article>`;
   }
 
   // 按楼栋分组，一栋楼拍一张照就能全部送达

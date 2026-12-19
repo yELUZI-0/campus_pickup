@@ -11,49 +11,74 @@ window.CloudStore = (function () {
   let me = '';
   let version = 0;      // 手里这份数据的版本，没变化时服务器就不用重新发
   let data = EMPTY;
-  const photos = {};    // 已经下载的照片
+  let photos = {};    // 已经下载的照片
   let changed = () => {};
 
   function fail(msg) { throw new Error(msg); }
 
-  async function post(body) {
+  // 每次切换成功后旧请求全部失效，即使又换回同一身份。
+  let generation = 0;
+  let pending = new Map();
+  function replaceSession(nextCode, who, response) {
+    generation++;
+    code = nextCode;
+    me = who;
+    version = response ? response.version : 0;
+    data = response ? response.state : EMPTY;
+    photos = {};
+    pending = new Map();
+  }
+
+  function leave() {
+    replaceSession('', '', null);
+    localStorage.removeItem('cloud-code');
+  }
+
+  async function post(body, candidate = code) {
+    const started = generation;
     let r;
     try {
-      // 用 text/plain 可以少发一次预检请求
-      const res = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(Object.assign({ code, me }, body)) });
+      const res = await fetch(API, {
+        method: 'POST', headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ code: candidate, me, ...body })
+      });
       r = await res.json();
     } catch (e) { fail('网络不通，请稍后再试'); }
-    if (r.badCode) leave();
+    if (started !== generation) fail('身份已切换');
+    if (r.badCode && candidate === code && code) {
+      leave();
+      changed();
+    }
     if (!r.ok) fail(r.error || '服务器出错，请稍后再试');
     return r;
   }
 
-  // 收到新数据。如果等待期间换了身份，或者手里的已经更新，就丢掉
-  function take(r, who) {
-    if (who !== me || !r.state || r.version < version) return false;
+  function take(r) {
+    if (!r.state || r.version < version) return false;
     version = r.version;
     data = r.state;
     return true;
   }
 
   async function sync() {
-    if (!code) return false;
-    const who = me;
-    return take(await post({ version }), who);
+    return !!code && take(await post({ version }));
+  }
+
+  function requestId() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
   }
 
   async function act(name, args) {
-    const who = me;
-    const r = await post({ action: name, args });
-    take(r, who);
+    // 回复丢失时，原样重试沿用同一个编号。每种操作只留最近一次，避免堆积照片。
+    const key = JSON.stringify(args);
+    const last = pending.get(name);
+    const ticket = last && last.key === key ? last : { key, id: requestId() };
+    pending.set(name, ticket);
+    const r = await post({ action: name, args, requestId: ticket.id });
+    if (pending.get(name) === ticket) pending.delete(name);
+    take(r);
     return r.result;
-  }
-
-  function leave() {
-    code = '';
-    localStorage.removeItem('cloud-code');
-    version = 0;
-    data = EMPTY;
   }
 
   const store = {
@@ -66,26 +91,26 @@ window.CloudStore = (function () {
     joined: () => !!code,
     leave,
     join: async input => {
-      code = String(input).trim().toUpperCase();
-      if (!code) fail('请填写测试口令');
-      version = 0;
-      try { await sync(); } catch (e) { leave(); throw e; }
-      localStorage.setItem('cloud-code', code);
+      const candidate = String(input).trim().toUpperCase();
+      if (!candidate) fail('请填写测试口令');
+      const r = await post({ me: '' }, candidate);
+      localStorage.setItem('cloud-code', candidate);
+      replaceSession(candidate, '', r);
     },
-    // 换身份：每个人能看到的数据不同，要重新取
+    // 请求失败时保留原身份和对应数据，避免新身份读到旧数据。
     as: async id => {
-      if (id === me && version) return;
-      me = id;
-      version = 0;
-      await sync();
+      if (!code || (id === me && version)) return;
+      const r = await post({ me: id });
+      replaceSession(code, id, r);
     },
     sync,
     onChange: fn => { changed = fn; },
     photo: async id => {
       if (!id || id === 'sample' || id in photos) return;
-      photos[id] = null; // 正在下载
-      try { photos[id] = (await post({ photo: id })).src || ''; } catch (e) { delete photos[id]; return; }
-      changed();
+      const cache = photos;
+      cache[id] = null; // 正在下载
+      try { cache[id] = (await post({ photo: id })).src || ''; } catch (e) { delete cache[id]; return; }
+      if (cache === photos) changed();
     },
     reset: () => act('reset', [])
   };
@@ -106,7 +131,7 @@ window.CloudStore = (function () {
   let touched = Date.now(), last = 0, waiting = false;
   ['click', 'input', 'touchstart'].forEach(e => document.addEventListener(e, () => { touched = Date.now(); }, { passive: true }));
   async function poll() {
-    if (waiting || !code || document.hidden) return;
+    if (waiting || !code || !version || document.hidden) return;
     if (Date.now() - last < interval()) return;
     waiting = true;
     last = Date.now();

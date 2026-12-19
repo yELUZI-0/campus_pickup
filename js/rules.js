@@ -26,7 +26,9 @@ window.makeRules = function (C) {
 
   function notify(s, userId, text, orderNo) {
     s.notices.unshift({ id: newId(), userId, text, orderNo: orderNo || null, at: Date.now(), read: false });
-    s.notices = s.notices.slice(0, 200);
+    // 每个人单独保留，避免其他人的消息被挤掉。
+    let kept = 0;
+    s.notices = s.notices.filter(n => n.userId !== userId || ++kept <= 200);
   }
 
   // 记下订单每一步发生的时间
@@ -70,7 +72,10 @@ window.makeRules = function (C) {
     o.info = {}; // 订单结束就删除取餐信息
     o.closedAt = Date.now();
     event(o, reason);
-    if (o.issue) o.issue.resolved = true;
+    if (o.issue && !o.issue.resolved) {
+      o.issue.resolved = true;
+      o.issue.result = reason;
+    }
   }
 
   // 超时没人接的订单自动取消，快到时间的先提醒。返回改动了几单
@@ -104,6 +109,7 @@ window.makeRules = function (C) {
   }
 
   function addOrder(s, buyerId, d) {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) fail('请填写订单信息');
     if (!s.settings.open) fail('平台暂停下单，请稍后再来');
     const point = C.pickupPoints.find(p => p.id === d.pointId) || fail('请选择取餐点');
     if (!C.buildings.includes(d.building)) fail('请选择送到哪里');
@@ -138,17 +144,25 @@ window.makeRules = function (C) {
     return '';
   }
 
+  // 整批检查通过后再改状态，避免前几单成功、后几单失败。
+  function batch(s, ids) {
+    if (!Array.isArray(ids) || !ids.length) fail('请先勾选订单');
+    if (new Set(ids).size !== ids.length) fail('订单不能重复选择');
+    return ids.map(id => order(s, id));
+  }
+
   function accept(s, runnerId, ids, etaMin) {
     const r = user(s, runnerId);
     const blocked = blockReason(s, runnerId);
     if (blocked) fail(blocked);
-    if (!ids.length) fail('请先勾选订单');
+    const list = batch(s, ids);
     if (!C.etaOptions.includes(Number(etaMin))) fail('请选择大约多久送到');
     if (carrying(s, runnerId).length + ids.length > limitOf(r)) fail('你一趟最多带 ' + limitOf(r) + ' 份');
-    ids.forEach(id => {
-      const o = order(s, id);
+    list.forEach(o => {
       if (o.buyerId === runnerId) fail('不能接自己的订单');
       if (o.status !== 'waiting') fail('#' + o.no + ' 已被接走或取消');
+    });
+    list.forEach(o => {
       o.status = 'accepted';
       o.runnerId = runnerId;
       o.acceptedAt = Date.now();
@@ -166,12 +180,13 @@ window.makeRules = function (C) {
 
   // 同一栋楼的几份可以共用一张照片，一起送达
   function deliver(s, runnerId, ids, photo, spot) {
-    if (!ids.length) fail('没有可以送达的订单');
+    const list = batch(s, ids);
+    if (list.some(o => o.runnerId !== runnerId || o.status !== 'accepted')) fail('订单状态已变化');
+    if (list.some(o => o.building !== list[0].building)) fail('不同楼栋请分别拍照送达');
     if (!photo) fail('请先添加送达照片');
     const place = C.dropSpots.includes(spot) ? spot : C.dropSpots[0];
     const photoId = photo === 'sample' ? 'sample' : 'p' + newId();
-    ids.forEach(id => {
-      const o = myRun(s, runnerId, id);
+    list.forEach(o => {
       o.photoId = photoId;
       o.info = {};
       o.status = 'delivered';
@@ -240,13 +255,21 @@ window.makeRules = function (C) {
     const users = s.users.map(u => admin ? Object.assign({}, u, { phone: '' }) : u.id === uid ? u : pub(u));
     const orders = s.orders.map(o => {
       if (admin) return Object.assign({}, o, { info: {} });
-      if (uid && (o.buyerId === uid || o.runnerId === uid)) return o;
+      if (uid && (o.buyerId === uid || o.runnerId === uid)) {
+        if (o.status !== 'accepted') return o;
+        const other = o.buyerId === uid ? o.runnerId : o.buyerId;
+        return { ...o, contactPhone: user(s, other).phone };
+      }
       // 还没接的单：看不到取餐信息，也看不到是谁下的
       return uid && o.status === 'waiting' ? { id: o.id, no: o.no, buyerId: null, runnerId: null, pointId: o.pointId, building: o.building,
         note: o.note, reward: o.reward, status: o.status, createdAt: o.createdAt, deadline: o.deadline, info: {}, events: [], issue: null } : null;
     }).filter(Boolean);
     return {
-      users, orders, settings: s.settings, photos: {},
+      users, orders, photos: {},
+      settings: {
+        open: s.settings.open,
+        announcement: s.settings.announcement === C.announcement ? C.cloudAnnouncement : s.settings.announcement
+      },
       ledger: s.ledger.filter(l => l.userId === uid).slice(0, 20),
       notices: s.notices.filter(n => n.userId === uid).slice(0, 50)
     };
@@ -317,6 +340,7 @@ window.makeRules = function (C) {
     receive: (s, uid, id) => {
       const o = order(s, id);
       if (o.buyerId !== uid || o.status !== 'delivered' || o.received) fail('订单状态已变化');
+      if (o.issue && !o.issue.resolved) fail('请先等待管理员处理问题');
       o.received = true;
       event(o, '下单人已取到餐');
       credit(s, o.runnerId, C.credit.thanks);
@@ -334,6 +358,7 @@ window.makeRules = function (C) {
     // 接单人取不了：订单放回列表，至少再留10分钟给别人接
     giveBack: (s, uid, id) => {
       const o = myRun(s, uid, id);
+      if (o.issue && !o.issue.resolved) fail('请先等待管理员处理问题');
       if (o.takenAt) fail('餐已经取到了，不能放弃');
       Object.assign(o, { status: 'waiting', runnerId: null, acceptedAt: null, eta: null, issue: null, warned: false });
       event(o, '接单同学取不了，重新等人接单');
@@ -362,7 +387,6 @@ window.makeRules = function (C) {
       const o = order(s, id);
       if (o.status !== 'waiting' && o.status !== 'accepted') fail('订单已结束');
       [o.buyerId, o.runnerId].filter(Boolean).forEach(uid => notify(s, uid, '管理员取消了订单，报酬已退回下单人。', o.no));
-      if (o.issue) o.issue.result = '订单已取消';
       cancel(s, o, '管理员已取消');
     },
     // how: none 只标记处理；platform 平台补偿；runner 接单人负责，退回报酬并扣信用分
